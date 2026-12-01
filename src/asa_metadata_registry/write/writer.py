@@ -171,7 +171,10 @@ def _parse_metadata_box(
     try:
         box_value = client.state.box.asset_metadata.get_value(asset_id)
     except Exception as ex:
-        if "box not found" in str(ex).lower():
+        code = getattr(ex, "code", None)
+        if code == 404 or (
+            not isinstance(code, int) and "box not found" in str(ex).lower()
+        ):
             return None
         raise
     return (
