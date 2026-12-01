@@ -800,7 +800,7 @@ class AsaMetadataRegistryWrite:
 
         if value and flag_index in ARC3_PROPERTIES_FLAG_TO_KEY:
             box = _parse_metadata_box(self.client, asset_id)
-            if box is not None and box.header.flags.irreversible.arc3:
+            if box is not None:
                 validate_arc3_properties(
                     box.body.json, ARC3_PROPERTIES_FLAG_TO_KEY[flag_index]
                 )

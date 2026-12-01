@@ -24,7 +24,7 @@ from .validation import (
     encode_metadata_json,
     validate_arc3_properties,
     validate_arc3_schema,
-    validate_arc20_arc62_require_arc3,
+    validate_flag_properties,
 )
 
 # Type aliases for ABI tuple values
@@ -1064,17 +1064,9 @@ class AssetMetadata:
             rev = ReversibleFlags(arc20=rev_arc20, arc62=rev_arc62)
             final_flags = MetadataFlags(reversible=rev, irreversible=irr)
         else:
-            validate_arc20_arc62_require_arc3(
-                rev_arc20=final_flags.reversible.arc20,
-                rev_arc62=final_flags.reversible.arc62,
-                irr_arc3=final_flags.irreversible.arc3,
-            )
             if not final_flags.irreversible.arc3:
                 raise MetadataArc3Error("ARC3 metadata flag is not set")
-            if final_flags.reversible.arc20:
-                validate_arc3_properties(json_obj, "arc-20")
-            if final_flags.reversible.arc62:
-                validate_arc3_properties(json_obj, "arc-62")
+            validate_flag_properties(json_obj, final_flags)
 
         return final_flags
 
@@ -1109,6 +1101,7 @@ class AssetMetadata:
             )
         else:
             final_flags = flags or MetadataFlags.empty()
+            validate_flag_properties(json_obj, final_flags)
 
         return cls(
             asset_id=asset_id,
@@ -1153,13 +1146,15 @@ class AssetMetadata:
 
         if validate_json_object:
             json_obj = decode_metadata_json(metadata_bytes)
-            final_flags = flags or MetadataFlags.empty()
             if arc3_compliant:
                 validate_arc3_schema(json_obj)
                 final_flags = cls._derive_and_validate_flags_from_arc3_json(
                     json_obj=json_obj,
                     flags=flags,
                 )
+            else:
+                final_flags = flags or MetadataFlags.empty()
+                validate_flag_properties(json_obj, final_flags)
         else:
             final_flags = flags or MetadataFlags.empty()
 

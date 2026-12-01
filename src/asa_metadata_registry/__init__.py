@@ -71,6 +71,7 @@ from .validation import (
     encode_metadata_json,
     is_arc3_metadata,
     validate_arc3_schema,
+    validate_flag_properties,
 )
 from .write.writer import AsaMetadataRegistryWrite, WriteOptions
 
@@ -143,6 +144,7 @@ __all__ = [
     "decode_metadata_json",
     "is_arc3_metadata",
     "validate_arc3_schema",
+    "validate_flag_properties",
     # Migrate
     "build_arc2_migration_message_txn",
     "migrate_legacy_metadata_to_registry",

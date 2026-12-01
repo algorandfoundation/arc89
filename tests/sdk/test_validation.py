@@ -5,6 +5,7 @@ from asa_metadata_registry.errors import (
     MetadataArc3Error,
     MetadataEncodingError,
 )
+from asa_metadata_registry.models import MetadataFlags, ReversibleFlags
 from asa_metadata_registry.validation import (
     decode_metadata_json,
     encode_metadata_json,
@@ -12,7 +13,7 @@ from asa_metadata_registry.validation import (
     is_positive_uint64,
     validate_arc3_properties,
     validate_arc3_values,
-    validate_arc20_arc62_require_arc3,
+    validate_flag_properties,
 )
 
 
@@ -82,31 +83,6 @@ class TestIsArc3Metadata:
 
     def test_false_for_generic_only(self) -> None:
         assert is_arc3_metadata({"name": "x", "description": "y"}) is False
-
-
-class TestValidateArc20Arc62RequireArc3:
-    def test_allows_when_no_arc20_no_arc62(self) -> None:
-        validate_arc20_arc62_require_arc3(
-            rev_arc20=False, rev_arc62=False, irr_arc3=False
-        )
-
-    def test_allows_when_arc3_true(self) -> None:
-        validate_arc20_arc62_require_arc3(
-            rev_arc20=True, rev_arc62=False, irr_arc3=True
-        )
-        validate_arc20_arc62_require_arc3(
-            rev_arc20=False, rev_arc62=True, irr_arc3=True
-        )
-
-    def test_rejects_when_arc20_or_arc62_without_arc3(self) -> None:
-        with pytest.raises(MetadataArc3Error, match="require ARC-3"):
-            validate_arc20_arc62_require_arc3(
-                rev_arc20=True, rev_arc62=False, irr_arc3=False
-            )
-        with pytest.raises(MetadataArc3Error, match="require ARC-3"):
-            validate_arc20_arc62_require_arc3(
-                rev_arc20=False, rev_arc62=True, irr_arc3=False
-            )
 
 
 class TestValidateArc3Properties:
@@ -195,6 +171,23 @@ class TestValidateArc3Properties:
         """Test valid properties passes."""
         body = {"properties": {arc_key: {"application-id": 123456}}}
         validate_arc3_properties(body, arc_key)
+
+
+class TestValidateFlagProperties:
+    def test_no_flags_skips_validation(self) -> None:
+        validate_flag_properties({}, MetadataFlags.empty())
+
+    @pytest.mark.parametrize("key", ["arc-20", "arc-62"])
+    def test_declared_flag_validates_properties(self, key: str) -> None:
+        metadata_flags = MetadataFlags(
+            reversible=ReversibleFlags(arc20=key == "arc-20", arc62=key == "arc-62"),
+            irreversible=MetadataFlags.empty().irreversible,
+        )
+        validate_flag_properties(
+            {"properties": {key: {"application-id": 1}}}, metadata_flags
+        )
+        with pytest.raises(InvalidArc3PropertiesError):
+            validate_flag_properties({}, metadata_flags)
 
 
 class TestDecodeMetadataJsonProfile:

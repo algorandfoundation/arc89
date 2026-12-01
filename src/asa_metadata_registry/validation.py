@@ -1,9 +1,12 @@
 import json
 from collections.abc import Mapping
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from . import flags
 from .errors import InvalidArc3PropertiesError, MetadataArc3Error, MetadataEncodingError
+
+if TYPE_CHECKING:
+    from .models import MetadataFlags
 
 
 def is_positive_uint64(value: object) -> bool:
@@ -211,16 +214,6 @@ ARC3_PROPERTIES_FLAG_TO_KEY: dict[int, Arc3PropertiesKey] = {
 }
 
 
-def validate_arc20_arc62_require_arc3(
-    *, rev_arc20: bool, rev_arc62: bool, irr_arc3: bool
-) -> None:
-    """
-    Enforce: if metadata is declared ARC-20 and/or ARC-62, then it must be ARC-3.
-    """
-    if (rev_arc20 or rev_arc62) and not irr_arc3:
-        raise MetadataArc3Error("ARC-20 and ARC-62 require ARC-3 metadata")
-
-
 def validate_arc3_properties(
     obj: Mapping[str, object], arc_key: Arc3PropertiesKey
 ) -> None:
@@ -247,3 +240,17 @@ def validate_arc3_properties(
         raise InvalidArc3PropertiesError(
             f"properties['{arc_key}']['application-id'] must be a positive uint64"
         )
+
+
+def validate_flag_properties(
+    obj: Mapping[str, object], metadata_flags: "MetadataFlags"
+) -> None:
+    """
+    Validate the `properties` entry of each declared ARC-20/ARC-62 flag.
+
+    Raises `InvalidArc3PropertiesError` if validation fails.
+    """
+    if metadata_flags.reversible.arc20:
+        validate_arc3_properties(obj, "arc-20")
+    if metadata_flags.reversible.arc62:
+        validate_arc3_properties(obj, "arc-62")
