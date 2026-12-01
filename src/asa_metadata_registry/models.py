@@ -24,7 +24,6 @@ from .validation import (
     encode_metadata_json,
     validate_arc3_properties,
     validate_arc3_schema,
-    validate_arc20_arc62_require_arc3,
 )
 
 # Type aliases for ABI tuple values
@@ -1064,11 +1063,6 @@ class AssetMetadata:
             rev = ReversibleFlags(arc20=rev_arc20, arc62=rev_arc62)
             final_flags = MetadataFlags(reversible=rev, irreversible=irr)
         else:
-            validate_arc20_arc62_require_arc3(
-                rev_arc20=final_flags.reversible.arc20,
-                rev_arc62=final_flags.reversible.arc62,
-                irr_arc3=final_flags.irreversible.arc3,
-            )
             if not final_flags.irreversible.arc3:
                 raise MetadataArc3Error("ARC3 metadata flag is not set")
             if final_flags.reversible.arc20:

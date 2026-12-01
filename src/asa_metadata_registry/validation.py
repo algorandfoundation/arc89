@@ -211,16 +211,6 @@ ARC3_PROPERTIES_FLAG_TO_KEY: dict[int, Arc3PropertiesKey] = {
 }
 
 
-def validate_arc20_arc62_require_arc3(
-    *, rev_arc20: bool, rev_arc62: bool, irr_arc3: bool
-) -> None:
-    """
-    Enforce: if metadata is declared ARC-20 and/or ARC-62, then it must be ARC-3.
-    """
-    if (rev_arc20 or rev_arc62) and not irr_arc3:
-        raise MetadataArc3Error("ARC-20 and ARC-62 require ARC-3 metadata")
-
-
 def validate_arc3_properties(
     obj: Mapping[str, object], arc_key: Arc3PropertiesKey
 ) -> None:
