@@ -41,6 +41,7 @@ include = ["asa_metadata_registry*"]
 
 [tool.setuptools.package-data]
 asa_metadata_registry = ["py.typed"]
+asa_metadata_registry_avm = ["py.typed"]
 
 [tool.ruff]
 line-length = 120
