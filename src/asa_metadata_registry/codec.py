@@ -79,7 +79,7 @@ class Arc90Compliance:
         if not fragment:
             return cls(())
         frag = fragment[1:] if fragment.startswith("#") else fragment
-        if not _FRAGMENT_RE.match(frag):
+        if not _FRAGMENT_RE.fullmatch(frag):
             return cls(())
         arcs = tuple(int(p) for p in frag[3:].split("+"))
         if any(b <= a for a, b in pairwise(arcs)):
@@ -165,7 +165,8 @@ class Arc90Uri:
         (partial URI) or the canonical unpadded base64url of the 8-byte Asset ID.
         """
         scheme = const.ARC90_URI_SCHEME.decode()
-        if not uri.startswith(scheme):
+        # ARC-90: the scheme is case-insensitive
+        if uri[: len(scheme)].lower() != scheme:
             raise InvalidArc90UriError(f"Not an {scheme} URI")
         rest = uri[len(scheme) :]
 
@@ -183,20 +184,24 @@ class Arc90Uri:
         box_value = query[len(box_prefix) :]
         if "&" in box_value:
             raise InvalidArc90UriError("Unexpected query parameter")
-        if not _BOX_VALUE_RE.match(box_value):
+        if not _BOX_VALUE_RE.fullmatch(box_value):
             raise InvalidArc90UriError("Invalid base64url box name")
 
         app_path = const.ARC90_URI_APP_PATH.decode()  # "app/"
         netauth: str | None = None
         if not path.startswith(app_path):
             authority, slash, path = path.partition("/")
-            if not slash or not _NETAUTH_RE.match(authority):
+            if not slash or not _NETAUTH_RE.fullmatch(authority):
                 raise InvalidArc90UriError("Unrecognized ARC-90 app URI shape")
             if not path.startswith(app_path):
                 raise InvalidArc90UriError(f"Expected path '/{app_path}<app_id>'")
             netauth = authority
         app_id_str = path[len(app_path) :]
-        if not _APP_ID_RE.match(app_id_str) or int(app_id_str) >= 2**64:
+        if (
+            not _APP_ID_RE.fullmatch(app_id_str)
+            or len(app_id_str) > 20
+            or int(app_id_str) >= 2**64
+        ):
             raise InvalidArc90UriError("Invalid app id in path")
 
         box_name: bytes | None = None

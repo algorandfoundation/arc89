@@ -789,24 +789,29 @@ class AssetMetadataBox:
         params: RegistryParameters | None = None,
         asa_am: bytes | None = None,
         skip_validation_on_override: bool = False,
+        asa_arc3: bool = False,
     ) -> bool:
         """
         Compare observed on-chain hash to the locally computed effective hash.
 
         With a nonzero `asa_am`, ARC-3 Metadata must also hash to it under ARC-3, since the
         registry copies `am` without checking it; `skip_validation_on_override=True` skips
-        the `am` checks.
+        the `am` checks. Pass `asa_arc3=True` when the ASA follows the ARC-3 conventions
+        (`is_arc3_asa`): the ARC-3 flag of the record is set by the ASA Manager.
         """
         if asa_am is not None and _is_nonzero_32(asa_am):
             if skip_validation_on_override:
                 return True
-            if self.header.is_arc3_compliant:
+            if self.header.is_arc3_compliant or asa_arc3:
                 try:
                     if compute_arc3_metadata_hash(self.body.raw_bytes) != asa_am:
                         return False
                 except ValueError:
                     return False
-        expected = self.expected_metadata_hash(params=params, asa_am=asa_am)
+        try:
+            expected = self.expected_metadata_hash(params=params, asa_am=asa_am)
+        except ValueError:
+            return False
         return expected == self.header.metadata_hash
 
     @property
@@ -889,12 +894,14 @@ class AssetMetadataRecord:
         *,
         params: RegistryParameters | None = None,
         asa_am: bytes | None = None,
+        asa_arc3: bool = False,
     ) -> bool:
         return AssetMetadataBox(
             asset_id=self.asset_id, header=self.header, body=self.body
         ).hash_matches(
             params=params,
             asa_am=asa_am,
+            asa_arc3=asa_arc3,
         )
 
 
@@ -1162,7 +1169,7 @@ class AssetMetadata:
         if not isinstance(metadata_bytes, (bytes, bytearray)):
             raise TypeError("metadata_bytes must be bytes or bytearray")
 
-        body = MetadataBody(metadata_bytes)
+        body = MetadataBody(bytes(metadata_bytes))
         body.validate_size()
 
         if validate_json_object:

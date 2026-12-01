@@ -2,6 +2,7 @@ import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Literal
 
+from . import constants as const
 from . import flags
 from .errors import InvalidArc3PropertiesError, MetadataArc3Error, MetadataEncodingError
 
@@ -31,6 +32,11 @@ def _has_lone_surrogate(value: object) -> bool:
     return False
 
 
+def _parse_int(literal: str) -> int | float:
+    # `-0` is not a JSON Uint64 (no sign): keep it apart from `0`
+    return -0.0 if literal == "-0" else int(literal)
+
+
 def _unique_names(pairs: list[tuple[str, object]]) -> dict[str, object]:
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -58,11 +64,17 @@ def decode_metadata_json(metadata: bytes) -> dict[str, object]:
 
     try:
         obj: object = json.loads(
-            txt, parse_constant=_reject_non_finite, object_pairs_hook=_unique_names
+            txt,
+            parse_constant=_reject_non_finite,
+            parse_int=_parse_int,
+            object_pairs_hook=_unique_names,
         )
+        lone_surrogate = _has_lone_surrogate(obj)
     except (json.JSONDecodeError, ValueError) as e:
         raise MetadataEncodingError(f"Metadata is not valid JSON: {e}") from e
-    if _has_lone_surrogate(obj):
+    except RecursionError as e:
+        raise MetadataEncodingError("Metadata JSON is nested too deeply") from e
+    if lone_surrogate:
         raise MetadataEncodingError("Metadata MUST NOT contain lone surrogate escapes")
 
     if not isinstance(obj, dict):
@@ -186,6 +198,15 @@ def validate_arc3_values(obj: Mapping[str, object], *, asa_decimals: int) -> Non
         raise MetadataArc3Error(
             f"ARC-3 field 'decimals' must match ASA decimals ({asa_decimals}), got {dec}"
         )
+
+
+def is_arc3_asa(*, name: bytes, url: bytes) -> bool:
+    """ARC-3 ASA parameters conventions: name `arc3` or `...@arc3`, or URL `...#arc3`."""
+    return (
+        name == const.ARC3_NAME
+        or name.endswith(const.ARC3_NAME_SUFFIX)
+        or url.endswith(const.ARC3_URL_SUFFIX)
+    )
 
 
 def is_arc3_metadata(obj: Mapping[str, object]) -> bool:

@@ -114,7 +114,15 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from algokit_utils import AlgorandClient, AssetCreateParams
-from asa_metadata_registry import DEFAULT_DEPLOYMENTS, Arc90Uri, AsaMetadataRegistry, AssetMetadata
+from asa_metadata_registry import (
+    DEFAULT_DEPLOYMENTS,
+    Arc90Uri,
+    AsaMetadataRegistry,
+    AssetMetadata,
+    IrreversibleFlags,
+    MetadataFlags,
+    ReversibleFlags,
+)
 from asa_metadata_registry.generated.asa_metadata_registry_client import AsaMetadataRegistryClient
 
 project_root = Path("/your/path/to/arc89")
@@ -153,6 +161,10 @@ asset_id = algorand_client.send.asset_create(
 metadata = AssetMetadata.from_json(
     asset_id=asset_id,
     json_obj={"name": "Dante", "description": "Sommo Poeta"},
+    flags=MetadataFlags(
+        reversible=ReversibleFlags.empty(),
+        irreversible=IrreversibleFlags(arc89_native=True),
+    ),
 )
 
 mbr_delta = registry.write.create_metadata(asset_manager=caller, metadata=metadata)

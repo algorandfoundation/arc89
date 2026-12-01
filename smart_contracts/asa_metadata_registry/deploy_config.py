@@ -108,9 +108,10 @@ def deploy() -> None:
 
     logger.info(f"ARC3 Pure NFT ID: {arc3_pure_nft_id}")
 
-    arc3_pure_nft_metadata = AssetMetadata.from_json(
+    # The file bytes, verbatim: the ASA `am` is their ARC-3 hash
+    arc3_pure_nft_metadata = AssetMetadata.from_bytes(
         asset_id=arc3_pure_nft_id,
-        json_obj=arc3_pure_nft_payload_dict,
+        metadata_bytes=arc3_pure_nft_payload_str.encode("utf-8"),
         flags=MetadataFlags(
             reversible=ReversibleFlags.empty(),
             irreversible=IrreversibleFlags(

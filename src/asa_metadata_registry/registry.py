@@ -9,7 +9,7 @@ from algosdk.v2client.algod import AlgodClient
 from .algod import AlgodBoxReader
 from .app_client import import_generated_client
 from .codec import Arc90Uri
-from .deployments import DEFAULT_DEPLOYMENTS
+from .deployments import DEFAULT_DEPLOYMENTS, netauth_for_genesis
 from .errors import MissingAppClientError, RegistryResolutionError
 from .generated.asa_metadata_registry_client import AsaMetadataRegistryClient
 from .read.avm import AsaMetadataRegistryAvmRead
@@ -25,6 +25,8 @@ class RegistryConfig:
 
     app_id: int | None = None
     netauth: str | None = None  # e.g. "net:testnet" or None (mainnet/unspecified)
+    # Newer trusted registry versions, oldest first (Deprecated By is followed to them)
+    trusted_versions: tuple[int, ...] = ()
 
 
 class AsaMetadataRegistry:
@@ -105,7 +107,17 @@ class AsaMetadataRegistry:
             algod=self._algod_reader,
             avm_factory=self._avm_reader_factory,
             netauth=config.netauth,
+            trusted_versions=config.trusted_versions,
         )
+
+    def _genesis_hash(self) -> str | None:
+        """Genesis hash (base64) of the connected network, if a client can tell."""
+        if self._algod_reader is not None:
+            return self._algod_reader.get_genesis_hash_b64()
+        algorand = getattr(self._base_generated_client, "algorand", None)
+        if algorand is None:
+            return None
+        return AlgodBoxReader(algorand.client.algod).get_genesis_hash_b64()
 
     @property
     def write(self) -> AsaMetadataRegistryWrite:
@@ -143,13 +155,19 @@ class AsaMetadataRegistry:
             raise RegistryResolutionError(
                 f"No trusted deployment for network {network!r}"
             )
-        return cls(
+        registry = cls(
             config=RegistryConfig(
                 app_id=deployment.app_id, netauth=deployment.arc90_uri_netauth
             ),
             algod=algod,
             app_client=app_client,
         )
+        gh = registry._genesis_hash()
+        if gh is not None and gh != deployment.genesis_hash_b64:
+            raise RegistryResolutionError(
+                f"The connected network is not {network!r} (genesis hash {gh})"
+            )
+        return registry
 
     @classmethod
     def from_app_client(
@@ -184,8 +202,12 @@ class AsaMetadataRegistry:
         resolved_app_id = app_id if app_id is not None else self.config.app_id
         if resolved_app_id is None:
             raise RegistryResolutionError("Cannot build ARC-90 URI without app_id")
+        netauth = self.config.netauth
+        if netauth is None:
+            gh = self._genesis_hash()
+            netauth = netauth_for_genesis(gh) if gh is not None else None
         return Arc90Uri(
-            netauth=self.config.netauth, app_id=int(resolved_app_id), box_name=None
+            netauth=netauth, app_id=int(resolved_app_id), box_name=None
         ).with_asset_id(asset_id)
 
     # ------------------------------------------------------------------

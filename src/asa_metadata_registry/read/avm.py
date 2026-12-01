@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from ..errors import MissingAppClientError
+from .. import constants as const
+from ..errors import MetadataEncodingError, MissingAppClientError
 from ..generated.asa_metadata_registry_client import AsaMetadataRegistryClient
 from ..models import (
     MbrDelta,
@@ -46,6 +47,18 @@ class SimulateOptions:
     skip_signatures: bool | None = True
 
 
+# `json_ref` on short Metadata exceeds the opcode budget of one call
+_BY_KEY_EXTRA_OPCODE_BUDGET = 2 * const.APP_CALL_OP_BUDGET
+
+
+def _by_key(simulate: SimulateOptions | None) -> SimulateOptions:
+    """Simulate options of the by-key getters, with their default opcode budget."""
+    s = simulate or SimulateOptions()
+    if s.extra_opcode_budget is None:
+        s = replace(s, extra_opcode_budget=_BY_KEY_EXTRA_OPCODE_BUDGET)
+    return s
+
+
 def _return_values(results: Any) -> list[Any]:
     """
     Extract `.returns[*].value` from AlgoKit ATC results, tolerating minor shape differences.
@@ -57,6 +70,9 @@ def _return_values(results: Any) -> list[Any]:
         return []
     out: list[Any] = []
     for r in returns:
+        error = getattr(r, "decode_error", None)
+        if error is not None:
+            raise MetadataEncodingError(f"Undecodable ABI return value: {error}")
         out.append(getattr(r, "value", r))
     return out
 
@@ -302,7 +318,7 @@ class AsaMetadataRegistryAvmRead:
             lambda c: c.arc89_get_metadata_string_by_key(
                 args=(asset_id, key), params=params
             ),
-            simulate=simulate,
+            simulate=_by_key(simulate),
         )
         return str(value)
 
@@ -318,7 +334,7 @@ class AsaMetadataRegistryAvmRead:
             lambda c: c.arc89_get_metadata_uint64_by_key(
                 args=(asset_id, key), params=params
             ),
-            simulate=simulate,
+            simulate=_by_key(simulate),
         )
         return int(value)
 
@@ -334,7 +350,7 @@ class AsaMetadataRegistryAvmRead:
             lambda c: c.arc89_get_metadata_object_by_key(
                 args=(asset_id, key), params=params
             ),
-            simulate=simulate,
+            simulate=_by_key(simulate),
         )
         return str(value)
 
@@ -351,6 +367,6 @@ class AsaMetadataRegistryAvmRead:
             lambda c: c.arc89_get_metadata_b64_bytes_by_key(
                 args=(asset_id, key, b64_encoding), params=params
             ),
-            simulate=simulate,
+            simulate=_by_key(simulate),
         )
         return bytes(value)

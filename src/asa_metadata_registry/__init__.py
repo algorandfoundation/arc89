@@ -69,6 +69,7 @@ from .registry import AsaMetadataRegistry, RegistryConfig
 from .validation import (
     decode_metadata_json,
     encode_metadata_json,
+    is_arc3_asa,
     is_arc3_metadata,
     validate_arc3_schema,
     validate_flag_properties,
@@ -142,6 +143,7 @@ __all__ = [
     # Validation
     "encode_metadata_json",
     "decode_metadata_json",
+    "is_arc3_asa",
     "is_arc3_metadata",
     "validate_arc3_schema",
     "validate_flag_properties",

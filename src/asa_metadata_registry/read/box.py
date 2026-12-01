@@ -8,7 +8,6 @@ from algosdk.constants import ZERO_ADDRESS
 
 from .. import enums
 from ..algod import AlgodBoxReader
-from ..codec import b64url_decode
 from ..errors import (
     AsaNotFoundError,
     BoxNotFoundError,
@@ -29,12 +28,28 @@ from ..models import (
 )
 
 
+def _b64_decode(value: str, *, url: bool) -> bytes:
+    """Strict base64 as the AVM `base64_decode`: padding all or none, CR/LF ignored."""
+    text = value.replace("\r", "").replace("\n", "")
+    unpadded = text.rstrip("=")
+    padded = unpadded + "=" * (-len(unpadded) % 4)
+    if text not in (unpadded, padded):
+        raise ValueError("Invalid base64 padding")
+    decoded = base64.b64decode(padded, altchars=b"-_" if url else None, validate=True)
+    encode = base64.urlsafe_b64encode if url else base64.b64encode
+    if encode(decoded).decode("ascii") != padded:
+        raise ValueError("Non-canonical base64")
+    return decoded
+
+
 @dataclass(slots=True)
 class AsaMetadataRegistryBoxRead:
     """
     Reconstruct ARC-89 getter outputs from box contents (Algod).
 
     This reader is *fast* (direct state read) and does not require transactions.
+    Unlike the AVM getters it does not check that the ASA still exists, except for
+    `arc89_check_metadata_exists` and `arc89_is_metadata_immutable`.
     """
 
     algod: AlgodBoxReader
@@ -200,10 +215,9 @@ class AsaMetadataRegistryBoxRead:
         v = self._short_json_value(asset_id=asset_id, key=key)
         if not isinstance(v, str):
             raise MetadataKeyError(f"{key}: not a JSON String")
-        self._check_value_size(v.encode("utf-8"))
         try:
-            if b64_encoding == enums.B64_URL_ENCODING:
-                return b64url_decode(v.rstrip("="))
-            return base64.b64decode(v, validate=True)
-        except Exception as e:
+            decoded = _b64_decode(v, url=b64_encoding == enums.B64_URL_ENCODING)
+        except ValueError as e:
             raise MetadataEncodingError(f"{key}: invalid base64 value") from e
+        self._check_value_size(decoded)
+        return decoded

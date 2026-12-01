@@ -458,6 +458,27 @@ class TestAssetMetadataBoxAdvanced:
         assert box_with(b'{"name":"Fake"}').hash_matches(asa_am=asa_am) is False
         assert box_with(b"not json").hash_matches(asa_am=asa_am) is False
 
+    def test_hash_matches_arc3_asa_without_arc3_flag(self) -> None:
+        """The ARC-3 flag is set by the ASA Manager: the ASA conventions count too."""
+        asa_am = compute_arc3_metadata_hash(b'{"name":"Test"}')
+        value = self._create_box_value(
+            irr_flags=bitmasks.MASK_IRR_IMMUTABLE,
+            metadata_hash=asa_am,
+            metadata=b'{"name":"Fake"}',
+        )
+        box = AssetMetadataBox.parse(asset_id=123, value=value)
+
+        assert box.hash_matches(asa_am=asa_am) is True
+        assert box.hash_matches(asa_am=asa_am, asa_arc3=True) is False
+
+    def test_hash_matches_false_for_mutable_record_with_asa_am(self) -> None:
+        """A mismatch is reported, not raised."""
+        asa_am = b"\x01" * 32
+        value = self._create_box_value(metadata_hash=asa_am, metadata=b"{}")
+        box = AssetMetadataBox.parse(asset_id=123, value=value)
+
+        assert box.hash_matches(asa_am=asa_am) is False
+
     def test_json_property(self) -> None:
         """Test json property on AssetMetadataBox."""
         metadata = b'{"name":"Test","value":42}'

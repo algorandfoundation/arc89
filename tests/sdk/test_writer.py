@@ -47,9 +47,14 @@ from asa_metadata_registry import (
     get_default_registry_params,
 )
 from asa_metadata_registry import constants as const
+from asa_metadata_registry.errors import (
+    MetadataHashMismatchError,
+    MetadataNotFoundError,
+)
 from asa_metadata_registry.generated.asa_metadata_registry_client import (
     AsaMetadataRegistryClient,
 )
+from asa_metadata_registry.hashing import compute_arc3_metadata_hash
 from asa_metadata_registry.write.writer import (
     _app_args_surcharge_fee,
     _append_extra_resources,
@@ -530,6 +535,66 @@ def _create_arc3_asa(
     ).asset_id
 
 
+class TestCreateMetadataVerifyAm:
+    """The registry copies a nonzero ASA `am` unchecked: `create_metadata` verifies it."""
+
+    FILE = b'{\n  "name": "Gold"\n}'
+    FLAGS = MetadataFlags(
+        reversible=ReversibleFlags.empty(),
+        irreversible=IrreversibleFlags(arc3=True, immutable=True),
+    )
+
+    def _asa(self, client: AsaMetadataRegistryClient, manager: SigningAccount) -> int:
+        return client.algorand.send.asset_create(
+            params=AssetCreateParams(
+                sender=manager.address,
+                manager=manager.address,
+                total=1,
+                asset_name="Gold" + const.ARC3_NAME_SUFFIX.decode(),
+                metadata_hash=compute_arc3_metadata_hash(self.FILE),
+            )
+        ).asset_id
+
+    def test_reencoded_body_is_rejected(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+    ) -> None:
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        asset_id = self._asa(asa_metadata_registry_client, asset_manager)
+        reencoded = AssetMetadata.from_json(
+            asset_id=asset_id, json_obj={"name": "Gold"}, flags=self.FLAGS
+        )
+        with pytest.raises(MetadataHashMismatchError):
+            writer.create_metadata(asset_manager=asset_manager, metadata=reencoded)
+
+    def test_file_bytes_are_accepted(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+        reader_with_algod: AsaMetadataRegistryRead,
+    ) -> None:
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        asset_id = self._asa(asa_metadata_registry_client, asset_manager)
+        verbatim = AssetMetadata.from_bytes(
+            asset_id=asset_id, metadata_bytes=self.FILE, flags=self.FLAGS
+        )
+        writer.create_metadata(asset_manager=asset_manager, metadata=verbatim)
+        record = reader_with_algod.get_asset_metadata(asset_id=asset_id)
+        assert record.body.raw_bytes == self.FILE
+
+    def test_mutable_record_is_rejected(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+    ) -> None:
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        asset_id = self._asa(asa_metadata_registry_client, asset_manager)
+        mutable = AssetMetadata.from_bytes(asset_id=asset_id, metadata_bytes=self.FILE)
+        with pytest.raises(ValueError, match="requires immutable"):
+            writer.create_metadata(asset_manager=asset_manager, metadata=mutable)
+
+
 class TestCreateMetadataArc3Compliant:
     """Test create_metadata validation for declared ARC-3 compliant ASAs."""
 
@@ -575,6 +640,7 @@ class TestCreateMetadataArc3Compliant:
             asset_manager=asset_manager,
             metadata=metadata,
             validate_arc3=True,
+            verify_am=False,
         )
 
         assert isinstance(mbr_delta, MbrDelta)
@@ -625,6 +691,7 @@ class TestCreateMetadataArc3Compliant:
             asset_manager=asset_manager,
             metadata=metadata,
             validate_arc3=True,
+            verify_am=False,
         )
 
         assert isinstance(mbr_delta, MbrDelta)
@@ -1691,3 +1758,90 @@ class TestReplaceMetadataSlice:
             asset_id=mutable_short_metadata.asset_id,
         )
         assert record.json["name"] == "Cosimo"
+
+    def test_replace_slice_without_metadata_raises_not_found(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+        arc_89_asa: int,
+    ) -> None:
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        with pytest.raises(MetadataNotFoundError):
+            writer.replace_metadata_slice(
+                asset_manager=asset_manager, asset_id=arc_89_asa, offset=0, payload=b"{"
+            )
+
+    def test_replace_and_slice_keep_the_flag_properties(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+    ) -> None:
+        """The ARC-20 flag of the record stays: the new body must still declare the app."""
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        asset_id = _create_arc3_asa(
+            asa_metadata_registry_client,
+            asset_manager,
+            default_frozen=True,
+            clawback=asset_manager.address,
+        )
+        json_obj = {
+            "name": "Smart",
+            "properties": {"arc-20": {"application-id": 12345}},
+        }
+        metadata = AssetMetadata.from_json(
+            asset_id=asset_id,
+            json_obj=json_obj,
+            flags=MetadataFlags(
+                reversible=ReversibleFlags(arc20=True),
+                irreversible=IrreversibleFlags(),
+            ),
+        )
+        writer.create_metadata(asset_manager=asset_manager, metadata=metadata)
+
+        with pytest.raises(InvalidArc3PropertiesError):
+            writer.replace_metadata(
+                asset_manager=asset_manager,
+                metadata=AssetMetadata.from_json(
+                    asset_id=asset_id, json_obj={"name": "Smart"}
+                ),
+            )
+        offset = metadata.body.raw_bytes.index(b"arc-20")
+        with pytest.raises(InvalidArc3PropertiesError):
+            writer.replace_metadata_slice(
+                asset_manager=asset_manager,
+                asset_id=asset_id,
+                offset=offset,
+                payload=b"ARC",
+            )
+
+    def test_replace_slice_in_two_calls(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+        arc_89_asa: int,
+        reader_with_algod: AsaMetadataRegistryRead,
+    ) -> None:
+        """The second slice call needs a call after it, or it runs out of opcode budget."""
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        size = 20_000
+        writer.create_metadata(
+            asset_manager=asset_manager,
+            metadata=AssetMetadata.from_bytes(
+                asset_id=arc_89_asa,
+                metadata_bytes=b"x" * size,
+                validate_json_object=False,
+            ),
+            validate_arc3=False,
+        )
+        payload = b"y" * (const.REPLACE_PAYLOAD_MAX_SIZE + 1)
+
+        writer.replace_metadata_slice(
+            asset_manager=asset_manager,
+            asset_id=arc_89_asa,
+            offset=0,
+            payload=payload,
+            validate=False,
+        )
+
+        record = reader_with_algod.box.get_asset_metadata_record(asset_id=arc_89_asa)
+        assert record.body.raw_bytes == payload + b"x" * (size - len(payload))
