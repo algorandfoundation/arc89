@@ -133,10 +133,17 @@ class AsaMetadataRegistry:
 
     @classmethod
     def from_algod(
-        cls, *, algod: AlgodClient, app_id: int | None, netauth: str | None = None
+        cls,
+        *,
+        algod: AlgodClient,
+        app_id: int | None,
+        netauth: str | None = None,
+        trusted_versions: tuple[int, ...] = (),
     ) -> AsaMetadataRegistry:
         return cls(
-            config=RegistryConfig(app_id=app_id, netauth=netauth),
+            config=RegistryConfig(
+                app_id=app_id, netauth=netauth, trusted_versions=trusted_versions
+            ),
             algod=algod,
             app_client=None,
         )
@@ -148,6 +155,7 @@ class AsaMetadataRegistry:
         *,
         algod: AlgodClient | None = None,
         app_client: AsaMetadataRegistryClient | None = None,
+        trusted_versions: tuple[int, ...] = (),
     ) -> AsaMetadataRegistry:
         """Pin the registry to a trusted deployment (`DEFAULT_DEPLOYMENTS`) by network name."""
         deployment = DEFAULT_DEPLOYMENTS.get(network)
@@ -157,7 +165,9 @@ class AsaMetadataRegistry:
             )
         registry = cls(
             config=RegistryConfig(
-                app_id=deployment.app_id, netauth=deployment.arc90_uri_netauth
+                app_id=deployment.app_id,
+                netauth=deployment.arc90_uri_netauth,
+                trusted_versions=trusted_versions,
             ),
             algod=algod,
             app_client=app_client,
@@ -182,13 +192,18 @@ class AsaMetadataRegistry:
         algod: AlgodClient | None = None,
         app_id: int | None = None,
         netauth: str | None = None,
+        trusted_versions: tuple[int, ...] = (),
     ) -> AsaMetadataRegistry:
         # If app_id isn't provided, attempt to read from the generated client's app_id.
         inferred_app_id = app_id
         if inferred_app_id is None:
             inferred_app_id = int(getattr(app_client, "app_id", 0) or 0) or None
         return cls(
-            config=RegistryConfig(app_id=inferred_app_id, netauth=netauth),
+            config=RegistryConfig(
+                app_id=inferred_app_id,
+                netauth=netauth,
+                trusted_versions=trusted_versions,
+            ),
             algod=algod,
             app_client=app_client,
         )

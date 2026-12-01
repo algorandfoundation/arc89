@@ -58,7 +58,7 @@ def b64url_decode(data_b64url: str) -> bytes:
     return decoded
 
 
-_FRAGMENT_RE = re.compile(r"^arc(0|[1-9][0-9]*)(\+(0|[1-9][0-9]*))*$")
+_FRAGMENT_RE = re.compile(r"^arc[1-9][0-9]*(\+[1-9][0-9]*)*$")
 _NETAUTH_RE = re.compile(r"^(net:[A-Za-z0-9._-]+|gh:[A-Za-z0-9_-]+)$")
 _APP_ID_RE = re.compile(r"^(0|[1-9][0-9]*)$")
 _BOX_VALUE_RE = re.compile(r"^[A-Za-z0-9_-]*$")
@@ -92,6 +92,8 @@ class Arc90Compliance:
         if not self.arcs:
             return None
         arcs = tuple(sorted(set(self.arcs)))
+        if arcs[0] < 1:
+            raise ValueError("ARC-0 is not a valid compliance entry")
         if 3 in arcs and len(arcs) > 1:
             raise ValueError("ARC-3 must be the sole entry in compliance fragment")
         return "#arc" + "+".join(str(n) for n in arcs)

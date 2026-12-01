@@ -72,6 +72,17 @@ class TestNetwork:
         )
         assert registry.read.trusted_versions == (2,)
 
+    def test_constructors_take_trusted_versions(self) -> None:
+        algod = _algod(const.TESTNET_GH_B64)
+        by_algod = AsaMetadataRegistry.from_algod(
+            algod=algod, app_id=1, trusted_versions=(2,)
+        )
+        by_network = AsaMetadataRegistry.for_network(
+            "testnet", algod=algod, trusted_versions=(2,)
+        )
+        assert by_algod.read.trusted_versions == (2,)
+        assert by_network.read.trusted_versions == (2,)
+
 
 class TestAlgodErrors:
     @pytest.mark.parametrize("code,not_found", [(404, True), (500, False)])
