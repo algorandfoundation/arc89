@@ -1033,6 +1033,16 @@ class AssetMetadata:
         )
 
     @staticmethod
+    def _validate_declared_properties(
+        json_obj: Mapping[str, object], flags: MetadataFlags
+    ) -> None:
+        """Validate the `properties` entry of each declared ARC-20/ARC-62 flag."""
+        if flags.reversible.arc20:
+            validate_arc3_properties(json_obj, "arc-20")
+        if flags.reversible.arc62:
+            validate_arc3_properties(json_obj, "arc-62")
+
+    @staticmethod
     def _derive_and_validate_flags_from_arc3_json(
         *,
         json_obj: Mapping[str, object],
@@ -1065,10 +1075,7 @@ class AssetMetadata:
         else:
             if not final_flags.irreversible.arc3:
                 raise MetadataArc3Error("ARC3 metadata flag is not set")
-            if final_flags.reversible.arc20:
-                validate_arc3_properties(json_obj, "arc-20")
-            if final_flags.reversible.arc62:
-                validate_arc3_properties(json_obj, "arc-62")
+            AssetMetadata._validate_declared_properties(json_obj, final_flags)
 
         return final_flags
 
@@ -1103,6 +1110,7 @@ class AssetMetadata:
             )
         else:
             final_flags = flags or MetadataFlags.empty()
+            cls._validate_declared_properties(json_obj, final_flags)
 
         return cls(
             asset_id=asset_id,
@@ -1147,13 +1155,15 @@ class AssetMetadata:
 
         if validate_json_object:
             json_obj = decode_metadata_json(metadata_bytes)
-            final_flags = flags or MetadataFlags.empty()
             if arc3_compliant:
                 validate_arc3_schema(json_obj)
                 final_flags = cls._derive_and_validate_flags_from_arc3_json(
                     json_obj=json_obj,
                     flags=flags,
                 )
+            else:
+                final_flags = flags or MetadataFlags.empty()
+                cls._validate_declared_properties(json_obj, final_flags)
         else:
             final_flags = flags or MetadataFlags.empty()
 

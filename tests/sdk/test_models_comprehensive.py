@@ -437,7 +437,7 @@ class TestAssetMetadataAdvanced:
 
     def test_from_bytes_with_flags(self) -> None:
         """Test from_bytes with custom flags."""
-        metadata_bytes = b'{"name":"Test"}'
+        metadata_bytes = b'{"name":"Test","properties":{"arc-20":{"application-id":1}}}'
         flags = MetadataFlags(
             reversible=ReversibleFlags(arc20=True),
             irreversible=IrreversibleFlags(arc3=True),

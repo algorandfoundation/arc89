@@ -654,19 +654,20 @@ class TestCreateMetadataArc3Compliant:
         assert mbr_delta.is_positive
 
     @pytest.mark.parametrize(
-        "rev_flag",
+        "rev_flag,key",
         [
-            pytest.param(ReversibleFlags(arc20=True), id="arc20"),
-            pytest.param(ReversibleFlags(arc62=True), id="arc62"),
+            pytest.param(ReversibleFlags(arc20=True), "arc-20", id="arc20"),
+            pytest.param(ReversibleFlags(arc62=True), "arc-62", id="arc62"),
         ],
     )
-    def test_no_arc3_flag_skips_validation(
+    def test_no_arc3_flag_creates_metadata(
         self,
         asa_metadata_registry_client: AsaMetadataRegistryClient,
         asset_manager: SigningAccount,
         rev_flag: ReversibleFlags,
+        key: str,
     ) -> None:
-        """Test that arc20/arc62 reversible flags without arc3 flag skip properties validation."""
+        """Test that arc20/arc62 reversible flags do not need the arc3 flag."""
         # ARC-20 still requires the ASA-level conditions (DefaultFrozen, Clawback)
         asset_id = _create_arc3_asa(
             asa_metadata_registry_client,
@@ -677,7 +678,7 @@ class TestCreateMetadataArc3Compliant:
         writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
         metadata = AssetMetadata.from_json(
             asset_id=asset_id,
-            json_obj=create_arc3_payload(name="ARC3 Compliant Test", properties={}),
+            json_obj={"properties": {key: {"application-id": 123456}}},
             flags=MetadataFlags(
                 reversible=rev_flag, irreversible=IrreversibleFlags(arc3=False)
             ),

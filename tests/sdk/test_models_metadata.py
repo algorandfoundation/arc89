@@ -543,7 +543,7 @@ class TestAssetMetadata:
 
     def test_from_json_with_flags(self) -> None:
         """Test from_json with flags."""
-        obj = {"name": "My Token"}
+        obj = {"name": "My Token", "properties": {"arc-20": {"application-id": 1}}}
         metadata = AssetMetadata.from_json(
             asset_id=789,
             json_obj=obj,
@@ -555,6 +555,35 @@ class TestAssetMetadata:
         assert metadata.asset_id == 789
         assert metadata.flags.reversible.arc20 is True
         assert metadata.flags.irreversible.arc3 is True
+
+    @pytest.mark.parametrize("key", ["arc-20", "arc-62"])
+    def test_from_json_flag_without_arc3_validates_properties(self, key: str) -> None:
+        """ARC-20/ARC-62 flags need a valid `properties` entry, also without ARC-3."""
+        flags = MetadataFlags(
+            reversible=ReversibleFlags(arc20=key == "arc-20", arc62=key == "arc-62"),
+            irreversible=IrreversibleFlags.empty(),
+        )
+        obj: dict[str, object] = {"properties": {key: {"application-id": 1}}}
+        metadata = AssetMetadata.from_json(asset_id=789, json_obj=obj, flags=flags)
+        assert metadata.flags == flags
+        assert (
+            AssetMetadata.from_bytes(
+                asset_id=789, metadata_bytes=metadata.body.raw_bytes, flags=flags
+            ).flags
+            == flags
+        )
+
+        with pytest.raises(InvalidArc3PropertiesError):
+            AssetMetadata.from_json(asset_id=789, json_obj={"name": "T"}, flags=flags)
+        with pytest.raises(InvalidArc3PropertiesError):
+            AssetMetadata.from_bytes(asset_id=789, metadata_bytes=b"{}", flags=flags)
+        # No JSON validation, no properties validation
+        AssetMetadata.from_bytes(
+            asset_id=789,
+            metadata_bytes=b"{}",
+            flags=flags,
+            validate_json_object=False,
+        )
 
     def test_from_json_with_deprecated_by(self) -> None:
         """Test from_json with deprecated_by."""
