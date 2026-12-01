@@ -806,7 +806,7 @@ class AssetMetadataBox:
                 try:
                     if compute_arc3_metadata_hash(self.body.raw_bytes) != asa_am:
                         return False
-                except ValueError:
+                except (ValueError, RecursionError):
                     return False
         try:
             expected = self.expected_metadata_hash(params=params, asa_am=asa_am)
