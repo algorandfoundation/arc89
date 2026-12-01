@@ -841,6 +841,7 @@ class TestAssetMetadataRecordAppIds:
             b'{"properties":{"arc-20":{},"arc-62":{}}}',
             b'{"properties":{"arc-20":{"application-id":0},"arc-62":{"application-id":0}}}',
             b'{"properties":{"arc-20":{"application-id":1.0},"arc-62":{"application-id":"1"}}}',
+            b'{"properties":{"arc-20":{"application-id":true},"arc-62":{"application-id":true}}}',
             b'{"properties":{"arc-20":{"application-id":18446744073709551616},'
             b'"arc-62":{"application-id":-1}}}',
         ],

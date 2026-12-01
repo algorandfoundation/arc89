@@ -11,7 +11,8 @@ if TYPE_CHECKING:
 
 def is_positive_uint64(value: object) -> bool:
     """Return True if `value` is an integer in the range [1, 2**64 - 1], False otherwise."""
-    return isinstance(value, int) and 0 < value <= 2**64 - 1
+    # bool is an int subclass: JSON `true` is not an integer
+    return type(value) is int and 0 < value <= 2**64 - 1
 
 
 def _reject_non_finite(constant: str) -> object:
