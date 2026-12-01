@@ -887,14 +887,14 @@ class TestSetReversibleFlag:
         writer.set_reversible_flag(
             asset_manager=asset_manager,
             asset_id=mutable_short_metadata.asset_id,
-            flag_index=flags.REV_FLG_ARC62,
+            flag_index=flags.REV_FLG_NTT,
             value=True,
         )
         # Then set to False
         writer.set_reversible_flag(
             asset_manager=asset_manager,
             asset_id=mutable_short_metadata.asset_id,
-            flag_index=flags.REV_FLG_ARC62,
+            flag_index=flags.REV_FLG_NTT,
             value=False,
         )
         box_value = asa_metadata_registry_client.state.box.asset_metadata.get_value(
@@ -904,7 +904,7 @@ class TestSetReversibleFlag:
         updated = AssetMetadataBox.parse(
             asset_id=mutable_short_metadata.asset_id, value=box_value
         )
-        assert updated.header.is_arc62_circulating_supply is False
+        assert updated.header.is_ntt_cross_chain is False
 
     def test_fail_invalid_flag_index(
         self,
@@ -957,6 +957,22 @@ class TestSetReversibleFlag:
                 asset_manager=asset_manager,
                 asset_id=arc_3_asa,
                 flag_index=flag_index,
+                value=True,
+            )
+
+    def test_fail_invalid_properties_without_arc3(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+        mutable_short_metadata: AssetMetadata,
+    ) -> None:
+        """Test that missing properties raise InvalidArc3PropertiesError also without arc3."""
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        with pytest.raises(InvalidArc3PropertiesError):
+            writer.set_reversible_flag(
+                asset_manager=asset_manager,
+                asset_id=mutable_short_metadata.asset_id,
+                flag_index=flags.REV_FLG_ARC62,
                 value=True,
             )
 
@@ -1167,7 +1183,10 @@ class TestWriteIntegration:
         # Create
         metadata = AssetMetadata.from_json(
             asset_id=arc_89_asa,
-            json_obj={"name": "Test flags"},
+            json_obj={
+                "name": "Test flags",
+                "properties": {"arc-62": {"application-id": 123456}},
+            },
         )
         writer.create_metadata(asset_manager=asset_manager, metadata=metadata)
 
