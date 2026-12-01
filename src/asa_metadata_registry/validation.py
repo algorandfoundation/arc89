@@ -1,9 +1,12 @@
 import json
 from collections.abc import Mapping
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from . import flags
 from .errors import InvalidArc3PropertiesError, MetadataArc3Error, MetadataEncodingError
+
+if TYPE_CHECKING:
+    from .models import MetadataFlags
 
 
 def is_positive_uint64(value: object) -> bool:
@@ -237,3 +240,17 @@ def validate_arc3_properties(
         raise InvalidArc3PropertiesError(
             f"properties['{arc_key}']['application-id'] must be a positive uint64"
         )
+
+
+def validate_flag_properties(
+    obj: Mapping[str, object], metadata_flags: "MetadataFlags"
+) -> None:
+    """
+    Validate the `properties` entry of each declared ARC-20/ARC-62 flag.
+
+    Raises `InvalidArc3PropertiesError` if validation fails.
+    """
+    if metadata_flags.reversible.arc20:
+        validate_arc3_properties(obj, "arc-20")
+    if metadata_flags.reversible.arc62:
+        validate_arc3_properties(obj, "arc-62")
