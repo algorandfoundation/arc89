@@ -802,6 +802,60 @@ class TestAssetMetadataRecord:
         assert metadata.deprecated_by == 500
 
 
+class TestAssetMetadataRecordAppIds:
+    """Tests for the arc20_app_id / arc62_app_id getters."""
+
+    @staticmethod
+    def _record(raw: bytes, reversible: ReversibleFlags) -> AssetMetadataRecord:
+        header = MetadataHeader(
+            identifiers=0,
+            flags=MetadataFlags(
+                reversible=reversible, irreversible=IrreversibleFlags.empty()
+            ),
+            metadata_hash=b"\x00" * 32,
+            revision=0,
+            deprecated_by=0,
+        )
+        return AssetMetadataRecord(
+            app_id=1, asset_id=1, header=header, body=MetadataBody(raw)
+        )
+
+    def test_flag_set_and_valid_properties(self) -> None:
+        raw = b'{"properties":{"arc-20":{"application-id":111},"arc-62":{"application-id":222}}}'
+        record = self._record(raw, ReversibleFlags(arc20=True, arc62=True))
+        assert record.arc20_app_id == 111
+        assert record.arc62_app_id == 222
+
+    def test_flag_not_set(self) -> None:
+        raw = b'{"properties":{"arc-20":{"application-id":111},"arc-62":{"application-id":222}}}'
+        record = self._record(raw, ReversibleFlags.empty())
+        assert record.arc20_app_id is None
+        assert record.arc62_app_id is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            b"{}",
+            b'{"properties":[]}',
+            b'{"properties":{"arc-20":1,"arc-62":1}}',
+            b'{"properties":{"arc-20":{},"arc-62":{}}}',
+            b'{"properties":{"arc-20":{"application-id":0},"arc-62":{"application-id":0}}}',
+            b'{"properties":{"arc-20":{"application-id":1.0},"arc-62":{"application-id":"1"}}}',
+            b'{"properties":{"arc-20":{"application-id":18446744073709551616},'
+            b'"arc-62":{"application-id":-1}}}',
+        ],
+    )
+    def test_invalid_properties(self, raw: bytes) -> None:
+        record = self._record(raw, ReversibleFlags(arc20=True, arc62=True))
+        assert record.arc20_app_id is None
+        assert record.arc62_app_id is None
+
+    def test_max_uint64(self) -> None:
+        raw = b'{"properties":{"arc-20":{"application-id":18446744073709551615}}}'
+        record = self._record(raw, ReversibleFlags(arc20=True))
+        assert record.arc20_app_id == 2**64 - 1
+
+
 class TestAssetMetadataDeriveAndValidateFlagsFromArc3Json:
     """Unit tests for AssetMetadata._derive_and_validate_flags_from_arc3_json."""
 

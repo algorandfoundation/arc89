@@ -22,6 +22,7 @@ from .hashing import (
 from .validation import (
     decode_metadata_json,
     encode_metadata_json,
+    is_positive_uint64,
     validate_arc3_properties,
     validate_arc3_schema,
     validate_flag_properties,
@@ -837,6 +838,26 @@ class AssetMetadataRecord:
     @property
     def json(self) -> dict[str, object]:
         return decode_metadata_json(self.body.raw_bytes)
+
+    def _properties_app_id(self, key: str) -> int | None:
+        properties = self.json.get("properties")
+        entry = properties.get(key) if isinstance(properties, Mapping) else None
+        app_id = entry.get("application-id") if isinstance(entry, Mapping) else None
+        return app_id if is_positive_uint64(app_id) else None
+
+    @property
+    def arc20_app_id(self) -> int | None:
+        """ARC-20 Smart ASA Application ID declared by the Metadata, or `None`."""
+        if not self.header.is_arc20_smart_asa:
+            return None
+        return self._properties_app_id(const.ARC3_PROPERTIES_KEY_ARC20)
+
+    @property
+    def arc62_app_id(self) -> int | None:
+        """ARC-62 Circulating Supply Application ID declared by the Metadata, or `None`."""
+        if not self.header.is_arc62_circulating_supply:
+            return None
+        return self._properties_app_id(const.ARC3_PROPERTIES_KEY_ARC62)
 
     def as_asset_metadata(self) -> AssetMetadata:
         return AssetMetadata(
