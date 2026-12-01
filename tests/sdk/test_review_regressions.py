@@ -169,9 +169,10 @@ class TestLeftovers:
         uri = reader.resolve_arc90_uri(metadata_uri="algorand://app/7?box=AAAAAAAAMDk")
         assert uri.netauth is None
 
-    def test_number_out_of_range_is_an_encoding_error(self) -> None:
+    @pytest.mark.parametrize("literal", [b"1E400", b"9" * 400])
+    def test_number_out_of_range_is_an_encoding_error(self, literal: bytes) -> None:
         with pytest.raises(MetadataEncodingError, match="out of range"):
-            decode_metadata_json(b'{"a":1E400}')
+            decode_metadata_json(b'{"a":' + literal + b"}")
 
     def test_box_getter_requires_the_asa(self) -> None:
         algod = Mock(spec=AlgodClient)
