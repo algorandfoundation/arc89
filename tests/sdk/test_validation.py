@@ -9,6 +9,7 @@ from asa_metadata_registry.models import MetadataFlags, ReversibleFlags
 from asa_metadata_registry.validation import (
     decode_metadata_json,
     encode_metadata_json,
+    is_arc3_asa,
     is_arc3_metadata,
     is_positive_uint64,
     validate_arc3_properties,
@@ -74,6 +75,25 @@ class TestValidateArc3Values:
 
     def test_decimals_matches(self) -> None:
         validate_arc3_values({"decimals": 6}, asa_decimals=6)
+
+
+class TestIsArc3Asa:
+    """Test the ARC-3 ASA parameters conventions."""
+
+    @pytest.mark.parametrize(
+        "name,url,expected",
+        [
+            (b"arc3", b"", True),
+            (b"Gold@arc3", b"", True),
+            (b"Gold", b"ipfs://cid#arc3", True),
+            (b"Gold", b"ipfs://cid", False),
+            (b"arc3 Gold", b"https://arc3.xyz", False),
+        ],
+    )
+    def test_is_arc3_asa(
+        self, name: bytes, url: bytes, expected: bool  # noqa: FBT001
+    ) -> None:
+        assert is_arc3_asa(name=name, url=url) is expected
 
 
 class TestIsArc3Metadata:

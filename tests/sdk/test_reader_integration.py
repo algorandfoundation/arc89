@@ -6,6 +6,7 @@ end-to-end with both BOX and AVM sources.
 """
 
 import pytest
+from algokit_utils import SigningAccount
 
 from asa_metadata_registry import (
     AsaMetadataRegistryRead,
@@ -16,6 +17,7 @@ from asa_metadata_registry.codec import asset_id_to_box_name, b64url_encode
 from asa_metadata_registry.generated.asa_metadata_registry_client import (
     AsaMetadataRegistryClient,
 )
+from tests.helpers.utils import create_metadata
 
 # ================================================================
 # Test Reader with Uploaded Metadata
@@ -512,6 +514,31 @@ class TestReaderJsonExtraction:
         # Should return decoded bytes
         assert isinstance(result, bytes)
         assert len(result) > 0
+
+    def test_get_string_by_key_avm_large_short_metadata(
+        self,
+        asset_manager: SigningAccount,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        reader_with_avm: AsaMetadataRegistryRead,
+        arc_89_asa: int,
+    ) -> None:
+        """`json_ref` on short Metadata above ~2 kB exceeds the budget of one call."""
+        metadata = AssetMetadata.from_json(
+            asset_id=arc_89_asa, json_obj={"name": "Silvio", "pad": "x" * 4000}
+        )
+        assert metadata.is_short
+        create_metadata(
+            asset_manager=asset_manager,
+            asa_metadata_registry_client=asa_metadata_registry_client,
+            asset_id=arc_89_asa,
+            metadata=metadata,
+        )
+
+        result = reader_with_avm.arc89_get_metadata_string_by_key(
+            asset_id=arc_89_asa, key="name"
+        )
+
+        assert result == "Silvio"
 
 
 class TestReaderArc90Uri:

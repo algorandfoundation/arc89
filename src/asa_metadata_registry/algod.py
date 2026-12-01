@@ -21,6 +21,15 @@ from .models import (
 )
 
 
+def _is_not_found(error: Exception, *needles: str) -> bool:
+    """HTTP 404 when the error carries a status code, else its message."""
+    code = getattr(error, "code", None)
+    if isinstance(code, int):
+        return code == 404
+    msg = str(error).lower()
+    return "404" in msg or any(n in msg for n in needles)
+
+
 @dataclass(slots=True)
 class AlgodBoxReader:
     """
@@ -34,6 +43,7 @@ class AlgodBoxReader:
     """
 
     algod: AlgodClient
+    _genesis_hash_b64: str | None = None
 
     def get_box_value(self, *, app_id: int, box_name: bytes) -> bytes:
         """
@@ -45,8 +55,7 @@ class AlgodBoxReader:
         try:
             resp = self.algod.application_box_by_name(app_id, box_name)
         except Exception as e:
-            msg = str(e).lower()
-            if "404" in msg or "not found" in msg:
+            if _is_not_found(e, "not found"):
                 raise BoxNotFoundError("Box not found") from e
             raise
 
@@ -152,15 +161,16 @@ class AlgodBoxReader:
 
     def get_genesis_hash_b64(self) -> str | None:
         """Genesis hash (base64) of the connected network, or None if unavailable."""
-        gh = getattr(self.algod.suggested_params(), "gh", None)
-        return gh if isinstance(gh, str) else None
+        if self._genesis_hash_b64 is None:
+            gh = getattr(self.algod.suggested_params(), "gh", None)
+            self._genesis_hash_b64 = gh if isinstance(gh, str) else None
+        return self._genesis_hash_b64
 
     def get_asset_info(self, asset_id: int) -> Mapping[str, Any]:
         try:
             resp = self.algod.asset_info(asset_id)
         except Exception as e:
-            msg = str(e).lower()
-            if "404" in msg or "not found" in msg or "does not exist" in msg:
+            if _is_not_found(e, "not found", "does not exist"):
                 raise AsaNotFoundError(f"ASA {asset_id} not found") from e
             raise
         if not isinstance(resp, Mapping):

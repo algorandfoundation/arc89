@@ -9,12 +9,12 @@ from algosdk.transaction import Transaction
 
 from . import bitmasks
 from . import constants as const
-from .codec import Arc90Compliance, Arc90Uri, b64_decode
+from .codec import Arc90Compliance, Arc90Uri
 from .errors import MetadataHashMismatchError, MissingAppClientError
 from .hashing import compute_arc3_metadata_hash
-from .models import AssetMetadata, MetadataBody, MetadataFlags
+from .models import AssetMetadata, MetadataFlags
 from .registry import AsaMetadataRegistry
-from .validation import decode_metadata_json
+from .write.writer import _asa_bytes
 
 # ---------------------------------------------------------------------------
 # ARC-2 migration message helpers (JSON only)
@@ -82,13 +82,6 @@ def build_arc2_migration_message_txn(
 # ---------------------------------------------------------------------------
 # High-level migration helpers
 # ---------------------------------------------------------------------------
-
-
-def _asa_metadata_hash(value: object) -> bytes:
-    """Normalize the ASA `am` (AlgoKit Utils returns algod's base64 string) to bytes."""
-    if isinstance(value, str):
-        return b64_decode(value)
-    return bytes(value) if isinstance(value, bytes | bytearray) else b""
 
 
 def _ensure_exists_and_not_already_migrated(
@@ -161,7 +154,7 @@ def migrate_legacy_metadata_to_registry(
 
     # Pre-flight: fetch ASA info to check metadata hash and decide on flags
     asset_info = registry.write.client.algorand.asset.get_by_id(asset_id=asset_id)
-    on_chain_am = _asa_metadata_hash(asset_info.metadata_hash)
+    on_chain_am = _asa_bytes(asset_info.metadata_hash)
     has_on_chain_am = on_chain_am not in (b"", bytes(32))
     if has_on_chain_am and flags is not None and not flags.irreversible.immutable:
         raise ValueError(
@@ -171,23 +164,21 @@ def migrate_legacy_metadata_to_registry(
         )
 
     # Build AssetMetadata, resolve flags if not provided and enforce size bounds.
-    raw: bytes | None
-    json_obj: Mapping[str, object]
-    if isinstance(metadata, bytes | bytearray):
-        raw = bytes(metadata)
-        json_obj = decode_metadata_json(raw)
-    else:
-        raw, json_obj = None, metadata
     try:
-        asset_md = AssetMetadata.from_json(
-            asset_id=asset_id,
-            json_obj=json_obj,
-            flags=flags,
-            arc3_compliant=arc3_compliant,
-        )
-        if raw is not None:
-            asset_md = dataclasses.replace(asset_md, body=MetadataBody(raw))
-            asset_md.body.validate_size()
+        if isinstance(metadata, bytes | bytearray):
+            asset_md = AssetMetadata.from_bytes(
+                asset_id=asset_id,
+                metadata_bytes=metadata,
+                flags=flags,
+                arc3_compliant=arc3_compliant,
+            )
+        else:
+            asset_md = AssetMetadata.from_json(
+                asset_id=asset_id,
+                json_obj=metadata,
+                flags=flags,
+                arc3_compliant=arc3_compliant,
+            )
     except ValueError as e:
         if type(e) is ValueError:
             raise ValueError(
@@ -206,7 +197,7 @@ def migrate_legacy_metadata_to_registry(
             ),
         )
 
-    if has_on_chain_am and verify_am and arc3_compliant:
+    if has_on_chain_am and verify_am and asset_md.is_arc3_compliant:
         expected_am = compute_arc3_metadata_hash(asset_md.body.raw_bytes)
         if expected_am != on_chain_am:
             raise MetadataHashMismatchError(

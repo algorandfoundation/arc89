@@ -246,10 +246,14 @@ class TestArc90Compliance:
         result = Arc90Compliance.parse("#arc89+090")
         assert result == Arc90Compliance(())  # Invalid
 
-    def test_parse_single_digit_zero_valid(self) -> None:
-        """Test parsing single digit 0 (valid)."""
-        result = Arc90Compliance.parse("#arc0")
-        assert result == Arc90Compliance((0,))
+    @pytest.mark.parametrize("fragment", ["#arc0", "#arc0+3", "#arc3+0"])
+    def test_parse_arc0_invalid(self, fragment: str) -> None:
+        """ARC-0 is not a compliance entry: the fragment is ignored."""
+        assert Arc90Compliance.parse(fragment) == Arc90Compliance(())
+
+    def test_to_fragment_rejects_arc0(self) -> None:
+        with pytest.raises(ValueError, match="ARC-0"):
+            Arc90Compliance((0, 89)).to_fragment()
 
     def test_parse_without_arc_prefix_invalid(self) -> None:
         """Test parsing without 'arc' prefix (invalid)."""

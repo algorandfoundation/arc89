@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..algod import AlgodBoxReader
-from ..codec import Arc90Uri, complete_partial_asset_url
+from ..codec import Arc90Uri, b64_decode, complete_partial_asset_url
 from ..deployments import (
     deployment_for_genesis,
     netauth_for_genesis,
@@ -15,6 +15,7 @@ from ..deployments import (
 from ..errors import (
     InvalidArc90UriError,
     MetadataDriftError,
+    MetadataHashMismatchError,
     MissingAppClientError,
     RegistryResolutionError,
 )
@@ -30,6 +31,7 @@ from ..models import (
     RegistryParameters,
     get_default_registry_params,
 )
+from ..validation import is_arc3_asa
 from .avm import AsaMetadataRegistryAvmRead, SimulateOptions
 from .box import AsaMetadataRegistryBoxRead
 
@@ -67,6 +69,9 @@ class AsaMetadataRegistryRead:
     trusted_versions: tuple[int, ...] = ()
 
     _params_cache: RegistryParameters | None = None
+
+    def __post_init__(self) -> None:
+        self.netauth = self.netauth or None  # "" is MainNet, as None
 
     def _require_app_id(self, *, app_id: int | None) -> int:
         resolved = app_id if app_id is not None else self.app_id
@@ -152,13 +157,18 @@ class AsaMetadataRegistryRead:
                 f"URI names registry {uri.app_id}, trusted registry is "
                 + ", ".join(map(str, versions))
             )
+        gh = self._genesis_hash()
         if self.netauth is not None:
-            if uri.netauth != self.netauth:
+            # The configured spelling, or an equivalent one for the connected network
+            if uri.netauth != self.netauth and not (
+                gh is not None
+                and netauth_matches_genesis(self.netauth, gh)
+                and netauth_matches_genesis(uri.netauth, gh)
+            ):
                 raise RegistryResolutionError(
                     f"URI netauth {uri.netauth!r} does not match {self.netauth!r}"
                 )
             return
-        gh = self._genesis_hash()
         if gh is not None and not netauth_matches_genesis(uri.netauth, gh):
             raise RegistryResolutionError(
                 f"URI netauth {uri.netauth!r} does not denote the connected network"
@@ -239,6 +249,7 @@ class AsaMetadataRegistryRead:
         max_deprecation_hops: int = 5,
         simulate: SimulateOptions | None = None,
         drift_retries: int = 2,
+        verify_am: bool = True,
     ) -> AssetMetadataRecord:
         """
         Fetch a full ARC-89 metadata record (header + metadata bytes).
@@ -246,6 +257,10 @@ class AsaMetadataRegistryRead:
         When `source=AUTO`, the SDK prefers BOX reads (fast) if algod is available; otherwise AVM.
         Non-atomic reads that observe a Revision change are retried up to `drift_retries` times.
         The look-up and Deprecated By pointers stay within the trusted registry versions.
+
+        With algod, the Metadata is verified against a nonzero ASA `am` (`verify_am`), which
+        the registry copies unchecked; without algod the caller must (`hash_matches`). The
+        JSON encoding is validated when `.json` is read.
         """
         if drift_retries < 0 or max_deprecation_hops < 0:
             raise ValueError("drift_retries and max_deprecation_hops must be >= 0")
@@ -295,11 +310,26 @@ class AsaMetadataRegistryRead:
                     )
                 current_app_id = target
                 continue
+            if verify_am and self.algod is not None:
+                self._verify_am(record, self.algod)
             return record
 
         raise RegistryResolutionError(
             f"Deprecation chain exceeded {max_deprecation_hops} hops (last registry {current_app_id})"
         )
+
+    @staticmethod
+    def _verify_am(record: AssetMetadataRecord, algod: AlgodBoxReader) -> None:
+        params = algod.get_asset_info(record.asset_id).get("params", {})
+        am = b64_decode(params.get("metadata-hash") or "")
+        asa_arc3 = is_arc3_asa(
+            name=b64_decode(params.get("name-b64") or ""),
+            url=b64_decode(params.get("url-b64") or ""),
+        )
+        if any(am) and not record.hash_matches(asa_am=am, asa_arc3=asa_arc3):
+            raise MetadataHashMismatchError(
+                f"Asset {record.asset_id} Metadata does not match the ASA Metadata Hash (am)"
+            )
 
     def _holds_record(
         self,

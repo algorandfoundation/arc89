@@ -44,8 +44,15 @@ from asa_metadata_registry import (
     SimulateOptions,
     bitmasks,
 )
+from asa_metadata_registry import constants as const
 from asa_metadata_registry.algod import AlgodBoxReader
 from asa_metadata_registry.codec import b64_encode
+from asa_metadata_registry.errors import (
+    MetadataEncodingError,
+    MetadataHashMismatchError,
+)
+from asa_metadata_registry.hashing import compute_arc3_metadata_hash
+from asa_metadata_registry.read.avm import _by_key, _return_values
 from asa_metadata_registry.read.reader import (
     AsaMetadataRegistryAvmRead,
     AsaMetadataRegistryBoxRead,
@@ -61,6 +68,8 @@ def mock_box_response(algod_reader: AlgodBoxReader, box_value: bytes) -> None:
     algod_reader.algod.application_box_by_name = Mock(
         return_value={"value": b64_encode(box_value)}
     )
+    # The contract-equivalent BOX getters require the ASA to exist
+    algod_reader.algod.asset_info = Mock(return_value={"params": {}})
 
 
 def mock_asset_metadata_record(
@@ -1552,3 +1561,88 @@ class TestEdgeCases:
         )
         with pytest.raises(AsaNotFoundError):
             reader.resolve_arc90_uri(asset_id=999)
+
+
+class TestGetAssetMetadataVerifyAm:
+    """The registry copies a nonzero ASA `am` unchecked: the reader verifies it."""
+
+    GENUINE = b'{"name":"Genuine"}'
+
+    def _reader(
+        self, algod_reader: AlgodBoxReader, *, body: bytes, asa_name: bytes
+    ) -> AsaMetadataRegistryRead:
+        am = compute_arc3_metadata_hash(self.GENUINE)
+        header = MetadataHeader(
+            identifiers=bitmasks.MASK_ID_SHORT,
+            flags=MetadataFlags(
+                reversible=ReversibleFlags.empty(),
+                irreversible=IrreversibleFlags(immutable=True),
+            ),
+            metadata_hash=am,
+            revision=1,
+            deprecated_by=0,
+        )
+        mock_box_response(algod_reader, header.serialized + body)
+        algod_reader.algod.asset_info = Mock(
+            return_value={
+                "params": {
+                    "metadata-hash": b64_encode(am),
+                    "name-b64": b64_encode(asa_name),
+                }
+            }
+        )
+        return AsaMetadataRegistryRead(app_id=123, algod=algod_reader)
+
+    def test_arc3_asa_with_another_body_is_rejected(
+        self, mock_algod_reader: AlgodBoxReader
+    ) -> None:
+        reader = self._reader(
+            mock_algod_reader, body=b'{"name":"Swapped"}', asa_name=b"Gold@arc3"
+        )
+        with pytest.raises(MetadataHashMismatchError):
+            reader.get_asset_metadata(asset_id=456)
+        record = reader.get_asset_metadata(asset_id=456, verify_am=False)
+        assert record.json == {"name": "Swapped"}
+
+    def test_arc3_asa_with_genuine_body(
+        self, mock_algod_reader: AlgodBoxReader
+    ) -> None:
+        reader = self._reader(
+            mock_algod_reader, body=self.GENUINE, asa_name=b"Gold@arc3"
+        )
+        assert reader.get_asset_metadata(asset_id=456).json == {"name": "Genuine"}
+
+    def test_unknown_convention_is_not_verified(
+        self, mock_algod_reader: AlgodBoxReader
+    ) -> None:
+        reader = self._reader(
+            mock_algod_reader, body=b'{"name":"Swapped"}', asa_name=b"Gold"
+        )
+        assert reader.get_asset_metadata(asset_id=456).json == {"name": "Swapped"}
+
+
+class TestAvmSimulateHelpers:
+    """Test the simulate helpers of the AVM reader."""
+
+    def test_undecodable_return_value_raises(self) -> None:
+        results = Mock(
+            returns=[
+                Mock(
+                    value=None,
+                    decode_error=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "x"),
+                )
+            ]
+        )
+        with pytest.raises(MetadataEncodingError, match="Undecodable ABI return"):
+            _return_values(results)
+
+    def test_return_values(self) -> None:
+        results = Mock(returns=[Mock(value=42, decode_error=None)])
+        assert _return_values(results) == [42]
+
+    def test_by_key_default_opcode_budget(self) -> None:
+        assert _by_key(None).extra_opcode_budget == 2 * const.APP_CALL_OP_BUDGET
+        options = SimulateOptions(simulation_round=7)
+        assert _by_key(options).extra_opcode_budget == 2 * const.APP_CALL_OP_BUDGET
+        assert _by_key(options).simulation_round == 7
+        assert _by_key(SimulateOptions(extra_opcode_budget=5)).extra_opcode_budget == 5

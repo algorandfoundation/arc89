@@ -9,7 +9,7 @@ from algosdk.v2client.algod import AlgodClient
 from .algod import AlgodBoxReader
 from .app_client import import_generated_client
 from .codec import Arc90Uri
-from .deployments import DEFAULT_DEPLOYMENTS
+from .deployments import DEFAULT_DEPLOYMENTS, netauth_for_genesis
 from .errors import MissingAppClientError, RegistryResolutionError
 from .generated.asa_metadata_registry_client import AsaMetadataRegistryClient
 from .read.avm import AsaMetadataRegistryAvmRead
@@ -25,6 +25,8 @@ class RegistryConfig:
 
     app_id: int | None = None
     netauth: str | None = None  # e.g. "net:testnet" or None (mainnet/unspecified)
+    # Newer trusted registry versions, oldest first (Deprecated By is followed to them)
+    trusted_versions: tuple[int, ...] = ()
 
 
 class AsaMetadataRegistry:
@@ -105,7 +107,17 @@ class AsaMetadataRegistry:
             algod=self._algod_reader,
             avm_factory=self._avm_reader_factory,
             netauth=config.netauth,
+            trusted_versions=config.trusted_versions,
         )
+
+    def _genesis_hash(self) -> str | None:
+        """Genesis hash (base64) of the connected network, if a client can tell."""
+        if self._algod_reader is not None:
+            return self._algod_reader.get_genesis_hash_b64()
+        algorand = getattr(self._base_generated_client, "algorand", None)
+        if algorand is None:
+            return None
+        return AlgodBoxReader(algorand.client.algod).get_genesis_hash_b64()
 
     @property
     def write(self) -> AsaMetadataRegistryWrite:
@@ -121,10 +133,17 @@ class AsaMetadataRegistry:
 
     @classmethod
     def from_algod(
-        cls, *, algod: AlgodClient, app_id: int | None, netauth: str | None = None
+        cls,
+        *,
+        algod: AlgodClient,
+        app_id: int | None,
+        netauth: str | None = None,
+        trusted_versions: tuple[int, ...] = (),
     ) -> AsaMetadataRegistry:
         return cls(
-            config=RegistryConfig(app_id=app_id, netauth=netauth),
+            config=RegistryConfig(
+                app_id=app_id, netauth=netauth, trusted_versions=trusted_versions
+            ),
             algod=algod,
             app_client=None,
         )
@@ -136,6 +155,7 @@ class AsaMetadataRegistry:
         *,
         algod: AlgodClient | None = None,
         app_client: AsaMetadataRegistryClient | None = None,
+        trusted_versions: tuple[int, ...] = (),
     ) -> AsaMetadataRegistry:
         """Pin the registry to a trusted deployment (`DEFAULT_DEPLOYMENTS`) by network name."""
         deployment = DEFAULT_DEPLOYMENTS.get(network)
@@ -143,13 +163,26 @@ class AsaMetadataRegistry:
             raise RegistryResolutionError(
                 f"No trusted deployment for network {network!r}"
             )
-        return cls(
+        registry = cls(
             config=RegistryConfig(
-                app_id=deployment.app_id, netauth=deployment.arc90_uri_netauth
+                app_id=deployment.app_id,
+                netauth=deployment.arc90_uri_netauth,
+                trusted_versions=trusted_versions,
             ),
             algod=algod,
             app_client=app_client,
         )
+        genesis_hashes = [registry._genesis_hash()]
+        if algod is not None and app_client is not None:
+            genesis_hashes.append(
+                AlgodBoxReader(app_client.algorand.client.algod).get_genesis_hash_b64()
+            )
+        for gh in genesis_hashes:
+            if gh is not None and gh != deployment.genesis_hash_b64:
+                raise RegistryResolutionError(
+                    f"The connected network is not {network!r} (genesis hash {gh})"
+                )
+        return registry
 
     @classmethod
     def from_app_client(
@@ -159,13 +192,18 @@ class AsaMetadataRegistry:
         algod: AlgodClient | None = None,
         app_id: int | None = None,
         netauth: str | None = None,
+        trusted_versions: tuple[int, ...] = (),
     ) -> AsaMetadataRegistry:
         # If app_id isn't provided, attempt to read from the generated client's app_id.
         inferred_app_id = app_id
         if inferred_app_id is None:
             inferred_app_id = int(getattr(app_client, "app_id", 0) or 0) or None
         return cls(
-            config=RegistryConfig(app_id=inferred_app_id, netauth=netauth),
+            config=RegistryConfig(
+                app_id=inferred_app_id,
+                netauth=netauth,
+                trusted_versions=trusted_versions,
+            ),
             algod=algod,
             app_client=app_client,
         )
@@ -184,8 +222,12 @@ class AsaMetadataRegistry:
         resolved_app_id = app_id if app_id is not None else self.config.app_id
         if resolved_app_id is None:
             raise RegistryResolutionError("Cannot build ARC-90 URI without app_id")
+        netauth = self.config.netauth or None
+        if netauth is None:
+            gh = self._genesis_hash()
+            netauth = netauth_for_genesis(gh) if gh is not None else None
         return Arc90Uri(
-            netauth=self.config.netauth, app_id=int(resolved_app_id), box_name=None
+            netauth=netauth, app_id=int(resolved_app_id), box_name=None
         ).with_asset_id(asset_id)
 
     # ------------------------------------------------------------------
@@ -224,12 +266,16 @@ class AsaMetadataRegistry:
             default_sender = getattr(app_client, "_default_sender", None)
             default_signer = getattr(app_client, "_default_signer", None)
 
+        clients: dict[int, Any] = {}
+
         def factory(app_id: int) -> Any:
-            return client_cls(
-                algorand=algorand,
-                app_id=int(app_id),
-                default_sender=default_sender,
-                default_signer=default_signer,
-            )
+            if int(app_id) not in clients:
+                clients[int(app_id)] = client_cls(
+                    algorand=algorand,
+                    app_id=int(app_id),
+                    default_sender=default_sender,
+                    default_signer=default_signer,
+                )
+            return clients[int(app_id)]
 
         return factory

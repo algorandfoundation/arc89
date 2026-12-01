@@ -12,13 +12,16 @@ from algokit_utils import (
     SendParams,
     SigningAccount,
 )
+from algosdk.atomic_transaction_composer import TransactionSigner
 
 from .. import constants as const
 from .. import flags
+from ..codec import b64_decode
 from ..errors import (
     AsaNotFoundError,
     InvalidFlagIndexError,
     InvalidSliceError,
+    MetadataHashMismatchError,
     MetadataNotFoundError,
     MissingAppClientError,
 )
@@ -26,14 +29,17 @@ from ..generated.asa_metadata_registry_client import (
     AsaMetadataRegistryClient,
     AsaMetadataRegistryComposer,
 )
+from ..hashing import compute_arc3_metadata_hash
 from ..models import AssetMetadata, AssetMetadataBox, MbrDelta, RegistryParameters
 from ..read.avm import AsaMetadataRegistryAvmRead, SimulateOptions
 from ..validation import (
     ARC3_PROPERTIES_FLAG_TO_KEY,
     decode_metadata_json,
+    is_arc3_asa,
     validate_arc3_properties,
     validate_arc3_schema,
     validate_arc3_values,
+    validate_flag_properties,
 )
 
 _APP_ARGS_FREE_SIZE = 2048
@@ -123,6 +129,7 @@ def _append_extra_payload(
     asset_id: int,
     chunks: Sequence[bytes],
     sender: str,
+    signer: TransactionSigner,
 ) -> None:
     """
     Append `arc89_extra_payload` calls for chunks[1:].
@@ -132,6 +139,7 @@ def _append_extra_payload(
             args=(asset_id, chunk),
             params=CommonAppCallParams(
                 sender=sender,
+                signer=signer,
                 note=i.to_bytes(8, "big", signed=False),
                 static_fee=AlgoAmount(micro_algo=0),
             ),
@@ -139,7 +147,11 @@ def _append_extra_payload(
 
 
 def _append_extra_resources(
-    composer: AsaMetadataRegistryComposer, *, count: int, sender: str
+    composer: AsaMetadataRegistryComposer,
+    *,
+    count: int,
+    sender: str,
+    signer: TransactionSigner,
 ) -> None:
     """
     Append `extra_resources` calls to increase resource budget.
@@ -153,6 +165,7 @@ def _append_extra_resources(
         composer.extra_resources(
             params=CommonAppCallParams(
                 sender=sender,
+                signer=signer,
                 note=i.to_bytes(8, "big", signed=False),
                 static_fee=AlgoAmount(micro_algo=0),
             )
@@ -163,7 +176,15 @@ def _parse_metadata_box(
     client: AsaMetadataRegistryClient, asset_id: int
 ) -> AssetMetadataBox | None:
     """Read and parse the metadata box for `asset_id`, or return None if not found."""
-    box_value = client.state.box.asset_metadata.get_value(asset_id)
+    try:
+        box_value = client.state.box.asset_metadata.get_value(asset_id)
+    except Exception as ex:
+        code = getattr(ex, "code", None)
+        if code == 404 or (
+            not isinstance(code, int) and "box not found" in str(ex).lower()
+        ):
+            return None
+        raise
     return (
         AssetMetadataBox.parse(asset_id=asset_id, value=box_value)
         if box_value is not None
@@ -186,6 +207,29 @@ def _get_asa_params(
     return asa_params
 
 
+def _asa_bytes(value: object) -> bytes:
+    """Normalize an ASA bytes field (AlgoKit Utils returns algod's base64 string)."""
+    if isinstance(value, str):
+        return b64_decode(value)
+    return bytes(value) if isinstance(value, bytes | bytearray) else b""
+
+
+def _verify_asa_am(asa: AssetInformation, metadata: AssetMetadata) -> None:
+    """Raise unless `metadata` matches a nonzero ASA `am`, which the registry copies unchecked."""
+    am = _asa_bytes(asa.metadata_hash)
+    if not any(am):
+        return
+    metadata.compute_metadata_hash(asa_am=am)  # immutable; native non-ARC-3 hash
+    arc3 = metadata.is_arc3_compliant or is_arc3_asa(
+        name=_asa_bytes(asa.asset_name_b64), url=_asa_bytes(asa.url_b64)
+    )
+    if arc3 and compute_arc3_metadata_hash(metadata.body.raw_bytes) != am:
+        raise MetadataHashMismatchError(
+            f"ASA {metadata.asset_id} am does not match the ARC-3 hash of the metadata "
+            "bytes; pass the original file bytes, or verify_am=False."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class WriteOptions:
     """
@@ -196,12 +240,19 @@ class WriteOptions:
       and pools fees on the first app call via `static_fee`.
     - `fee_padding_txns` adds extra min-fee units to the fee pool as a safety margin
       to cover opcode budget inner transaction (related to metadata total pages).
+    - The groups carry no resource references: with `populate_app_call_resources=False`
+      the caller must add them to the composer.
+    - The MBR payment is built with the group: send it within the validity window.
     """
 
     extra_resources: int = 0
     fee_padding_txns: int = 0
     cover_app_call_inner_transaction_fees: bool = True
     populate_app_call_resources: bool = True
+
+    def __post_init__(self) -> None:
+        if self.extra_resources < 0 or self.fee_padding_txns < 0:
+            raise ValueError("extra_resources and fee_padding_txns must be >= 0")
 
 
 @dataclass(slots=True)
@@ -228,10 +279,16 @@ class AsaMetadataRegistryWrite:
         if self.params is not None:
             return self.params
         # Prefer on-chain registry parameters (simulate).
-        p = AsaMetadataRegistryAvmRead(
+        self.params = AsaMetadataRegistryAvmRead(
             self.client
         ).arc89_get_metadata_registry_parameters()
-        return p
+        return self.params
+
+    def _use_signer(self, account: SigningAccount) -> None:
+        """Register the signer of `account` for the plain transactions of the group."""
+        signer = getattr(account, "signer", None)
+        if signer is not None:
+            self.client.algorand.account.set_signer(account.address, signer)
 
     def _box_resources(
         self, asset_id: int, *, hashing: bool, other_calls: int = 0
@@ -264,9 +321,11 @@ class AsaMetadataRegistryWrite:
 
         Returns the generated client's composer, so callers can `.simulate()` or `.send()`.
         """
+        self._use_signer(asset_manager)
         opt = options or WriteOptions()
         params = self._params()
 
+        metadata.body.validate_size(params)
         chunks = _chunks_for_create(metadata, params)
         io_extra = _box_io_extra_resources(
             params.header_size + metadata.body.size, other_app_calls=len(chunks) - 1
@@ -333,6 +392,7 @@ class AsaMetadataRegistryWrite:
             ),
             params=CommonAppCallParams(
                 sender=asset_manager.address,
+                signer=asset_manager.signer,
                 static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
@@ -342,11 +402,13 @@ class AsaMetadataRegistryWrite:
             asset_id=metadata.asset_id,
             chunks=chunks,
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         _append_extra_resources(
             composer,
             count=io_extra + opt.extra_resources + int(not metadata.is_empty),
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -364,6 +426,7 @@ class AsaMetadataRegistryWrite:
         If you already know the current on-chain metadata size, pass `assume_current_size` to avoid
         an extra simulate read.
         """
+        self._use_signer(asset_manager)
         opt = options or WriteOptions()
         avm = AsaMetadataRegistryAvmRead(self.client)
 
@@ -392,6 +455,7 @@ class AsaMetadataRegistryWrite:
         current_size: int,
     ) -> AsaMetadataRegistryComposer:
         params = self._params()
+        metadata.body.validate_size(params)
         chunks = _chunks_for_replace(metadata, params)
         equal_size = metadata.body.size == current_size
         # The whole existing box is touched (resize), size the I/O budget on it.
@@ -434,6 +498,7 @@ class AsaMetadataRegistryWrite:
             args=(metadata.asset_id, metadata.body.size, chunks[0]),
             params=CommonAppCallParams(
                 sender=asset_manager.address,
+                signer=asset_manager.signer,
                 static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
@@ -442,11 +507,13 @@ class AsaMetadataRegistryWrite:
             asset_id=metadata.asset_id,
             chunks=chunks,
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         _append_extra_resources(
             composer,
             count=io_extra + options.extra_resources + int(not metadata.is_empty),
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -458,6 +525,7 @@ class AsaMetadataRegistryWrite:
         options: WriteOptions,
     ) -> AsaMetadataRegistryComposer:
         params = self._params()
+        metadata.body.validate_size(params)
         chunks = _chunks_for_replace(metadata, params)
         io_extra = _box_io_extra_resources(
             params.header_size + metadata.body.size, other_app_calls=len(chunks) - 1
@@ -510,6 +578,7 @@ class AsaMetadataRegistryWrite:
             args=(metadata.asset_id, metadata.body.size, chunks[0], mbr_payment),
             params=CommonAppCallParams(
                 sender=asset_manager.address,
+                signer=asset_manager.signer,
                 static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
@@ -518,11 +587,13 @@ class AsaMetadataRegistryWrite:
             asset_id=metadata.asset_id,
             chunks=chunks,
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         _append_extra_resources(
             composer,
             count=io_extra + options.extra_resources + int(not metadata.is_empty),
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -541,6 +612,7 @@ class AsaMetadataRegistryWrite:
         If `payload` exceeds the registry's replace payload limit, this builds multiple
         `arc89_replace_metadata_slice` calls in one group, adjusting the offset for each chunk.
         """
+        self._use_signer(asset_manager)
         opt = options or WriteOptions()
         params = self._params()
 
@@ -549,6 +621,9 @@ class AsaMetadataRegistryWrite:
             asset_id, hashing=True, other_calls=len(chunks) - 1 + opt.extra_resources
         )
         io_extra = max(0, io_extra - (len(chunks) - 1))
+        if len(chunks) > 1 and io_extra + opt.extra_resources == 0:
+            # The last slice call needs a call after it, or it runs out of opcode budget
+            io_extra = 1
 
         min_fee = self.client.algorand.get_suggested_params().min_fee
         txn_count = (
@@ -572,7 +647,9 @@ class AsaMetadataRegistryWrite:
         composer.arc89_replace_metadata_slice(
             args=(asset_id, offset, chunks[0]),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
 
@@ -581,12 +658,17 @@ class AsaMetadataRegistryWrite:
             composer.arc89_replace_metadata_slice(
                 args=(asset_id, offset + i * params.replace_payload_max_size, chunk),
                 params=CommonAppCallParams(
-                    sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=0)
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=0),
                 ),
             )
 
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -597,6 +679,7 @@ class AsaMetadataRegistryWrite:
         asset_id: int,
         options: WriteOptions | None = None,
     ) -> AsaMetadataRegistryComposer:
+        self._use_signer(asset_manager)
         opt = options or WriteOptions()
         io_extra, _ = self._box_resources(asset_id, hashing=False)
 
@@ -615,11 +698,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_delete_metadata(
             args=(asset_id,),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -668,14 +756,19 @@ class AsaMetadataRegistryWrite:
         options: WriteOptions | None = None,
         send_params: SendParams | None = None,
         validate_arc3: bool = True,
+        verify_am: bool = True,
     ) -> MbrDelta:
 
+        asa_params: AssetInformation | None = None
         if validate_arc3:
             body_json = metadata.body.json
             if "decimals" in body_json:
                 asa_params = _get_asa_params(self.client, metadata.asset_id)
                 asa_decimals = asa_params.decimals
                 validate_arc3_values(body_json, asa_decimals=asa_decimals)
+        if verify_am:
+            asa_params = asa_params or _get_asa_params(self.client, metadata.asset_id)
+            _verify_asa_am(asa_params, metadata)
 
         composer = self.build_create_metadata_group(
             asset_manager=asset_manager, metadata=metadata, options=options
@@ -706,6 +799,12 @@ class AsaMetadataRegistryWrite:
                 asa_params = _get_asa_params(self.client, metadata.asset_id)
                 asa_decimals = asa_params.decimals
                 validate_arc3_values(body_json, asa_decimals=asa_decimals)
+            # The Flags of the record stay: the new body must still honour them
+            box = _parse_metadata_box(self.client, metadata.asset_id)
+            if box is not None:
+                validate_flag_properties(body_json, box.header.flags)
+                if box.header.flags.irreversible.arc3:
+                    validate_arc3_schema(body_json)
 
         composer = self.build_replace_metadata_group(
             asset_manager=asset_manager,
@@ -743,6 +842,7 @@ class AsaMetadataRegistryWrite:
                 raise InvalidSliceError("Slice exceeds the Metadata size")
             new_body = body[:offset] + payload + body[offset + len(payload) :]
             obj = decode_metadata_json(new_body)
+            validate_flag_properties(obj, box.header.flags)
             if box.header.flags.irreversible.arc3:
                 validate_arc3_schema(obj)
 
@@ -805,6 +905,7 @@ class AsaMetadataRegistryWrite:
                     box.body.json, ARC3_PROPERTIES_FLAG_TO_KEY[flag_index]
                 )
 
+        self._use_signer(asset_manager)
         opt = options or WriteOptions()
         io_extra, budget = self._box_resources(
             asset_id, hashing=True, other_calls=opt.extra_resources
@@ -819,11 +920,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_set_reversible_flag(
             args=(asset_id, flag_index, value),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
 
         if send_params is None:
@@ -848,6 +954,7 @@ class AsaMetadataRegistryWrite:
                 f" Flags 0, 1 are creation only. Flag 7 is reserved to set_immutable."
             )
 
+        self._use_signer(asset_manager)
         opt = options or WriteOptions()
         io_extra, budget = self._box_resources(
             asset_id, hashing=True, other_calls=opt.extra_resources
@@ -862,11 +969,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_set_irreversible_flag(
             args=(asset_id, flag_index),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
 
         if send_params is None:
@@ -884,6 +996,7 @@ class AsaMetadataRegistryWrite:
         options: WriteOptions | None = None,
         send_params: SendParams | None = None,
     ) -> None:
+        self._use_signer(asset_manager)
         opt = options or WriteOptions()
         io_extra, budget = self._box_resources(
             asset_id, hashing=True, other_calls=opt.extra_resources
@@ -898,11 +1011,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_set_immutable(
             args=(asset_id,),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
 
         if send_params is None:
@@ -921,6 +1039,7 @@ class AsaMetadataRegistryWrite:
         options: WriteOptions | None = None,
         send_params: SendParams | None = None,
     ) -> None:
+        self._use_signer(asset_manager)
         opt = options or WriteOptions()
         io_extra, budget = self._box_resources(asset_id, hashing=False)
 
@@ -933,11 +1052,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_migrate_metadata(
             args=(asset_id, new_registry_id),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
 
         if send_params is None:
