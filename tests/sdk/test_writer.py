@@ -144,7 +144,9 @@ class TestComposerHelpers:
     def test_append_extra_resources_zero(self, asset_manager: SigningAccount) -> None:
         """Test that no extra resources are appended when count is 0."""
         composer = Mock()
-        _append_extra_resources(composer, count=0, sender=asset_manager.address)
+        _append_extra_resources(
+            composer, count=0, sender=asset_manager.address, signer=asset_manager.signer
+        )
         composer.extra_resources.assert_not_called()
 
     def test_append_extra_resources_negative(
@@ -152,7 +154,12 @@ class TestComposerHelpers:
     ) -> None:
         """Test that negative count doesn't append extra resources."""
         composer = Mock()
-        _append_extra_resources(composer, count=-5, sender=asset_manager.address)
+        _append_extra_resources(
+            composer,
+            count=-5,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
+        )
         composer.extra_resources.assert_not_called()
 
     def test_append_extra_resources_multiple(
@@ -160,7 +167,9 @@ class TestComposerHelpers:
     ) -> None:
         """Test appending multiple extra resource calls."""
         composer = Mock()
-        _append_extra_resources(composer, count=3, sender=asset_manager.address)
+        _append_extra_resources(
+            composer, count=3, sender=asset_manager.address, signer=asset_manager.signer
+        )
         assert composer.extra_resources.call_count == 3
 
 
@@ -533,6 +542,58 @@ def _create_arc3_asa(
             clawback=clawback,
         )
     ).asset_id
+
+
+class TestSuppliedSigner:
+    """The supplied account signs, not the default signer of the client."""
+
+    def test_stale_default_signer_is_not_used(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+        arc_89_asa: int,
+        reader_with_algod: AsaMetadataRegistryRead,
+    ) -> None:
+        algorand = asa_metadata_registry_client.algorand
+        # As for a rekeyed Manager: the client still holds a signer of another key
+        client = algorand.client.get_typed_app_client_by_id(
+            AsaMetadataRegistryClient,
+            app_id=asa_metadata_registry_client.app_id,
+            default_sender=asset_manager.address,
+            default_signer=algorand.account.random().signer,
+        )
+        writer = AsaMetadataRegistryWrite(client=client)
+        body = b"x" * (
+            const.FIRST_PAYLOAD_MAX_SIZE + 1
+        )  # head, extra payload, extra call
+
+        writer.create_metadata(
+            asset_manager=asset_manager,
+            metadata=AssetMetadata.from_bytes(
+                asset_id=arc_89_asa, metadata_bytes=body, validate_json_object=False
+            ),
+            validate_arc3=False,
+        )
+        writer.replace_metadata_slice(
+            asset_manager=asset_manager,
+            asset_id=arc_89_asa,
+            offset=0,
+            payload=b"y",
+            validate=False,
+        )
+        writer.set_reversible_flag(
+            asset_manager=asset_manager,
+            asset_id=arc_89_asa,
+            flag_index=flags.REV_FLG_NTT,
+            value=True,
+        )
+        writer.migrate_metadata(
+            asset_manager=asset_manager, asset_id=arc_89_asa, new_registry_id=7
+        )
+        writer.delete_metadata(asset_manager=asset_manager, asset_id=arc_89_asa)
+
+        existence = reader_with_algod.arc89_check_metadata_exists(asset_id=arc_89_asa)
+        assert not existence.metadata_exists
 
 
 class TestCreateMetadataVerifyAm:

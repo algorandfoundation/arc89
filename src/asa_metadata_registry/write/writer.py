@@ -12,6 +12,7 @@ from algokit_utils import (
     SendParams,
     SigningAccount,
 )
+from algosdk.atomic_transaction_composer import TransactionSigner
 
 from .. import constants as const
 from .. import flags
@@ -128,6 +129,7 @@ def _append_extra_payload(
     asset_id: int,
     chunks: Sequence[bytes],
     sender: str,
+    signer: TransactionSigner,
 ) -> None:
     """
     Append `arc89_extra_payload` calls for chunks[1:].
@@ -137,6 +139,7 @@ def _append_extra_payload(
             args=(asset_id, chunk),
             params=CommonAppCallParams(
                 sender=sender,
+                signer=signer,
                 note=i.to_bytes(8, "big", signed=False),
                 static_fee=AlgoAmount(micro_algo=0),
             ),
@@ -144,7 +147,11 @@ def _append_extra_payload(
 
 
 def _append_extra_resources(
-    composer: AsaMetadataRegistryComposer, *, count: int, sender: str
+    composer: AsaMetadataRegistryComposer,
+    *,
+    count: int,
+    sender: str,
+    signer: TransactionSigner,
 ) -> None:
     """
     Append `extra_resources` calls to increase resource budget.
@@ -158,6 +165,7 @@ def _append_extra_resources(
         composer.extra_resources(
             params=CommonAppCallParams(
                 sender=sender,
+                signer=signer,
                 note=i.to_bytes(8, "big", signed=False),
                 static_fee=AlgoAmount(micro_algo=0),
             )
@@ -277,7 +285,7 @@ class AsaMetadataRegistryWrite:
         return self.params
 
     def _use_signer(self, account: SigningAccount) -> None:
-        """Sign for `account` with its own signer, also when the client does not know it."""
+        """Register the signer of `account` for the plain transactions of the group."""
         signer = getattr(account, "signer", None)
         if signer is not None:
             self.client.algorand.account.set_signer(account.address, signer)
@@ -384,6 +392,7 @@ class AsaMetadataRegistryWrite:
             ),
             params=CommonAppCallParams(
                 sender=asset_manager.address,
+                signer=asset_manager.signer,
                 static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
@@ -393,11 +402,13 @@ class AsaMetadataRegistryWrite:
             asset_id=metadata.asset_id,
             chunks=chunks,
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         _append_extra_resources(
             composer,
             count=io_extra + opt.extra_resources + int(not metadata.is_empty),
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -487,6 +498,7 @@ class AsaMetadataRegistryWrite:
             args=(metadata.asset_id, metadata.body.size, chunks[0]),
             params=CommonAppCallParams(
                 sender=asset_manager.address,
+                signer=asset_manager.signer,
                 static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
@@ -495,11 +507,13 @@ class AsaMetadataRegistryWrite:
             asset_id=metadata.asset_id,
             chunks=chunks,
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         _append_extra_resources(
             composer,
             count=io_extra + options.extra_resources + int(not metadata.is_empty),
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -564,6 +578,7 @@ class AsaMetadataRegistryWrite:
             args=(metadata.asset_id, metadata.body.size, chunks[0], mbr_payment),
             params=CommonAppCallParams(
                 sender=asset_manager.address,
+                signer=asset_manager.signer,
                 static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
@@ -572,11 +587,13 @@ class AsaMetadataRegistryWrite:
             asset_id=metadata.asset_id,
             chunks=chunks,
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         _append_extra_resources(
             composer,
             count=io_extra + options.extra_resources + int(not metadata.is_empty),
             sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -630,7 +647,9 @@ class AsaMetadataRegistryWrite:
         composer.arc89_replace_metadata_slice(
             args=(asset_id, offset, chunks[0]),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
 
@@ -639,12 +658,17 @@ class AsaMetadataRegistryWrite:
             composer.arc89_replace_metadata_slice(
                 args=(asset_id, offset + i * params.replace_payload_max_size, chunk),
                 params=CommonAppCallParams(
-                    sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=0)
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=0),
                 ),
             )
 
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -674,11 +698,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_delete_metadata(
             args=(asset_id,),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
         return composer
 
@@ -891,11 +920,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_set_reversible_flag(
             args=(asset_id, flag_index, value),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
 
         if send_params is None:
@@ -935,11 +969,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_set_irreversible_flag(
             args=(asset_id, flag_index),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
 
         if send_params is None:
@@ -972,11 +1011,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_set_immutable(
             args=(asset_id,),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
 
         if send_params is None:
@@ -1008,11 +1052,16 @@ class AsaMetadataRegistryWrite:
         composer.arc89_migrate_metadata(
             args=(asset_id, new_registry_id),
             params=CommonAppCallParams(
-                sender=asset_manager.address, static_fee=AlgoAmount(micro_algo=fee_pool)
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+                static_fee=AlgoAmount(micro_algo=fee_pool),
             ),
         )
         _append_extra_resources(
-            composer, count=io_extra + opt.extra_resources, sender=asset_manager.address
+            composer,
+            count=io_extra + opt.extra_resources,
+            sender=asset_manager.address,
+            signer=asset_manager.signer,
         )
 
         if send_params is None:
