@@ -56,6 +56,8 @@ audit-teal = { commands = [
 ci-teal-diff = { commands = [
   'git add -N ./smart_contracts/artifacts',
   'git add -N ./src/asa_metadata_registry/generated',
+  'git add -N ./src/asa_metadata_registry_avm',
   'git diff --exit-code --minimal ./smart_contracts/artifacts',
   'git diff --exit-code --minimal ./src/asa_metadata_registry/generated',
+  'git diff --exit-code --minimal ./src/asa_metadata_registry_avm',
 ], description = 'Check TEAL files and generated clients for differences' }

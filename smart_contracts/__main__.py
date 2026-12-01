@@ -91,7 +91,10 @@ def _get_output_path(output_dir: Path, deployment_extension: str) -> Path:
 
 
 def build(
-    output_dir: Path, contract_path: Path, client_output_dir: Path | None = None
+    output_dir: Path,
+    contract_path: Path,
+    client_output_dir: Path | None = None,
+    avm_client_output_dir: Path | None = None,
 ) -> Path:
     """
     Builds the contract by exporting (compiling) its source and generating a client.
@@ -102,6 +105,8 @@ def build(
         contract_path: Path to the contract.py file
         client_output_dir: Optional directory where the generated client will be saved.
                           If None, client is saved to output_dir.
+        avm_client_output_dir: Optional directory where the generated AVM client will be
+                          saved. If None, it is saved with the client.
     """
     output_dir = output_dir.resolve()
     if output_dir.exists():
@@ -190,6 +195,7 @@ def build(
                     )
 
         # Generate Python AVM Clients (on-chain)
+        avm_target_dir = avm_client_output_dir or target_dir
         for file_name in app_spec_file_names:
             logger.info(f"Generating AVM Client (on-chain) for {file_name}")
 
@@ -198,7 +204,7 @@ def build(
                     "puyapy-clientgen",
                     str(output_dir / file_name),
                     "--out-dir",
-                    str(target_dir),
+                    str(avm_target_dir),
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -215,11 +221,11 @@ def build(
 
             # Apply naming convention: {contract_name}_avm_client.py
             contract_name = file_name.removesuffix(".arc56.json")
-            generated_file = target_dir / f"client_{contract_name}.py"
+            generated_file = avm_target_dir / f"client_{contract_name}.py"
 
             # Convert PascalCase to snake_case
             snake_case_name = re.sub(r"(?<!^)(?=[A-Z])", "_", contract_name).lower()
-            desired_file = target_dir / f"{snake_case_name}_avm_client.py"
+            desired_file = avm_target_dir / f"{snake_case_name}_avm_client.py"
 
             if not generated_file.exists():
                 raise FileNotFoundError(
@@ -246,6 +252,8 @@ def main(action: str, contract_name: str | None = None) -> None:
     client_output_path = (
         root_path.parent / "src" / "asa_metadata_registry" / "generated"
     )
+    # A top-level package: contracts can't import the AVM client through the SDK
+    avm_client_output_path = root_path.parent / "src" / "asa_metadata_registry_avm"
 
     # Filter contracts based on an optional specific contract name.
     filtered_contracts = [
@@ -258,7 +266,12 @@ def main(action: str, contract_name: str | None = None) -> None:
         case "build":
             for contract in filtered_contracts:
                 logger.info(f"Building app at {contract.path}")
-                build(artifact_path / contract.name, contract.path, client_output_path)
+                build(
+                    artifact_path / contract.name,
+                    contract.path,
+                    client_output_path,
+                    avm_client_output_path,
+                )
         case "deploy":
             for contract in filtered_contracts:
                 output_dir = artifact_path / contract.name
@@ -278,7 +291,12 @@ def main(action: str, contract_name: str | None = None) -> None:
         case "all":
             for contract in filtered_contracts:
                 logger.info(f"Building app at {contract.path}")
-                build(artifact_path / contract.name, contract.path, client_output_path)
+                build(
+                    artifact_path / contract.name,
+                    contract.path,
+                    client_output_path,
+                    avm_client_output_path,
+                )
                 if contract.deploy:
                     logger.info(f"Deploying {contract.name}")
                     contract.deploy()
