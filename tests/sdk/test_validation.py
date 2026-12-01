@@ -30,6 +30,7 @@ class TestIsPositiveUint64:
             (2**64, False),
             (1.0, False),
             ("1", False),
+            (True, False),
             (None, False),
         ],
     )
