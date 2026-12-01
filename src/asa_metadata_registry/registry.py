@@ -202,7 +202,7 @@ class AsaMetadataRegistry:
         resolved_app_id = app_id if app_id is not None else self.config.app_id
         if resolved_app_id is None:
             raise RegistryResolutionError("Cannot build ARC-90 URI without app_id")
-        netauth = self.config.netauth
+        netauth = self.config.netauth or None
         if netauth is None:
             gh = self._genesis_hash()
             netauth = netauth_for_genesis(gh) if gh is not None else None
@@ -246,12 +246,16 @@ class AsaMetadataRegistry:
             default_sender = getattr(app_client, "_default_sender", None)
             default_signer = getattr(app_client, "_default_signer", None)
 
+        clients: dict[int, Any] = {}
+
         def factory(app_id: int) -> Any:
-            return client_cls(
-                algorand=algorand,
-                app_id=int(app_id),
-                default_sender=default_sender,
-                default_signer=default_signer,
-            )
+            if int(app_id) not in clients:
+                clients[int(app_id)] = client_cls(
+                    algorand=algorand,
+                    app_id=int(app_id),
+                    default_sender=default_sender,
+                    default_signer=default_signer,
+                )
+            return clients[int(app_id)]
 
         return factory

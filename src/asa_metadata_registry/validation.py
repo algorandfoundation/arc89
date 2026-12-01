@@ -37,6 +37,13 @@ def _parse_int(literal: str) -> int | float:
     return -0.0 if literal == "-0" else int(literal)
 
 
+def _parse_float(literal: str) -> float:
+    value = float(literal)
+    if value in (float("inf"), float("-inf")):
+        raise ValueError(f"JSON number {literal!r} is out of range")
+    return value
+
+
 def _unique_names(pairs: list[tuple[str, object]]) -> dict[str, object]:
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -67,6 +74,7 @@ def decode_metadata_json(metadata: bytes) -> dict[str, object]:
             txt,
             parse_constant=_reject_non_finite,
             parse_int=_parse_int,
+            parse_float=_parse_float,
             object_pairs_hook=_unique_names,
         )
         lone_surrogate = _has_lone_surrogate(obj)

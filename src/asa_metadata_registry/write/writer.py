@@ -229,6 +229,9 @@ class WriteOptions:
       and pools fees on the first app call via `static_fee`.
     - `fee_padding_txns` adds extra min-fee units to the fee pool as a safety margin
       to cover opcode budget inner transaction (related to metadata total pages).
+    - The groups carry no resource references: with `populate_app_call_resources=False`
+      the caller must add them to the composer.
+    - The MBR payment is built with the group: send it within the validity window.
     """
 
     extra_resources: int = 0

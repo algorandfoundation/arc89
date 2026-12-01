@@ -10,6 +10,7 @@ from asa_metadata_registry import (
     Arc90Uri,
     AsaMetadataRegistry,
     AsaMetadataRegistryRead,
+    AsaNotFoundError,
     AssetMetadata,
     InvalidArc90UriError,
     MetadataEncodingError,
@@ -20,7 +21,7 @@ from asa_metadata_registry import (
 from asa_metadata_registry import constants as const
 from asa_metadata_registry.algod import AlgodBoxReader
 from asa_metadata_registry.codec import b64_decode, b64url_encode
-from asa_metadata_registry.read.box import _b64_decode
+from asa_metadata_registry.read.box import AsaMetadataRegistryBoxRead, _b64_decode
 from asa_metadata_registry.validation import decode_metadata_json
 
 TESTNET_GH_URI = (
@@ -154,3 +155,30 @@ class TestModelsAndOptions:
     def test_write_options_reject_negative_values(self, field: str) -> None:
         with pytest.raises(ValueError):
             WriteOptions(**{field: -1})
+
+
+class TestLeftovers:
+    def test_genesis_hash_is_fetched_once(self) -> None:
+        algod = _algod(const.TESTNET_GH_B64)
+        reader = AlgodBoxReader(algod)
+        assert reader.get_genesis_hash_b64() == reader.get_genesis_hash_b64()
+        assert algod.suggested_params.call_count == 1
+
+    def test_empty_netauth_is_mainnet(self) -> None:
+        reader = AsaMetadataRegistryRead(app_id=7, netauth="")
+        uri = reader.resolve_arc90_uri(metadata_uri="algorand://app/7?box=AAAAAAAAMDk")
+        assert uri.netauth is None
+
+    def test_number_out_of_range_is_an_encoding_error(self) -> None:
+        with pytest.raises(MetadataEncodingError, match="out of range"):
+            decode_metadata_json(b'{"a":1E400}')
+
+    def test_box_getter_requires_the_asa(self) -> None:
+        algod = Mock(spec=AlgodClient)
+        algod.asset_info.side_effect = AlgodHTTPError("asset does not exist", 404)
+        box = AsaMetadataRegistryBoxRead(
+            algod=AlgodBoxReader(algod), app_id=1, params=Mock()
+        )
+        with pytest.raises(AsaNotFoundError):
+            box.arc89_get_metadata_header(asset_id=2)
+        algod.application_box_by_name.assert_not_called()

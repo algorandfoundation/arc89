@@ -175,7 +175,8 @@ print(mbr_delta)
 
 The AVM client lets an Algorand Python contract call the registry with an inner
 transaction. It is a separate package, `asa_metadata_registry_avm`, so the contract
-does not import the off-chain SDK:
+does not import the off-chain SDK; it needs `algorand-python`, which the SDK does not
+install:
 
 ```python
 from algopy import Application, ARC4Contract, UInt64, arc4

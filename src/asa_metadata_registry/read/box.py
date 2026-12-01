@@ -48,15 +48,16 @@ class AsaMetadataRegistryBoxRead:
     Reconstruct ARC-89 getter outputs from box contents (Algod).
 
     This reader is *fast* (direct state read) and does not require transactions.
-    Unlike the AVM getters it does not check that the ASA still exists, except for
-    `arc89_check_metadata_exists` and `arc89_is_metadata_immutable`.
+    As the AVM getters, the contract-equivalent ones require the ASA to exist.
     """
 
     algod: AlgodBoxReader
     app_id: int
     params: RegistryParameters
 
-    def _box(self, asset_id: int) -> AssetMetadataBox:
+    def _box(self, asset_id: int, *, asa_exists: bool = True) -> AssetMetadataBox:
+        if asa_exists:
+            self.algod.get_asset_info(asset_id)  # raises AsaNotFoundError
         return self.algod.get_metadata_box(
             app_id=self.app_id, asset_id=asset_id, params=self.params
         )
@@ -67,7 +68,7 @@ class AsaMetadataRegistryBoxRead:
 
     def arc89_check_metadata_exists(self, *, asset_id: int) -> tuple[bool, bool]:
         try:
-            self._box(asset_id)
+            self._box(asset_id, asa_exists=False)
             metadata_exists = True
         except BoxNotFoundError:
             metadata_exists = False

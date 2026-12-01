@@ -68,6 +68,8 @@ def mock_box_response(algod_reader: AlgodBoxReader, box_value: bytes) -> None:
     algod_reader.algod.application_box_by_name = Mock(
         return_value={"value": b64_encode(box_value)}
     )
+    # The contract-equivalent BOX getters require the ASA to exist
+    algod_reader.algod.asset_info = Mock(return_value={"params": {}})
 
 
 def mock_asset_metadata_record(

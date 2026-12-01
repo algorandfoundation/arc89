@@ -70,6 +70,9 @@ class AsaMetadataRegistryRead:
 
     _params_cache: RegistryParameters | None = None
 
+    def __post_init__(self) -> None:
+        self.netauth = self.netauth or None  # "" is MainNet, as None
+
     def _require_app_id(self, *, app_id: int | None) -> int:
         resolved = app_id if app_id is not None else self.app_id
         if resolved is None:
