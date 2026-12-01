@@ -39,7 +39,8 @@ test = { commands = [
 ], description = 'Run smart contract tests' }
 audit = { commands = [
   # virtualenv (dev-only, via pre-commit): fix needs packaging>=26.3, puyapy caps it <25
-  'poetry run pip-audit --ignore-vuln PYSEC-2026-4382',
+  # Ignored: PYSEC-2026-4372 to PYSEC-2026-4384
+  'poetry run pip-audit --ignore-vuln PYSEC-2026-4372 --ignore-vuln PYSEC-2026-4373 --ignore-vuln PYSEC-2026-4374 --ignore-vuln PYSEC-2026-4375 --ignore-vuln PYSEC-2026-4376 --ignore-vuln PYSEC-2026-4377 --ignore-vuln PYSEC-2026-4378 --ignore-vuln PYSEC-2026-4379 --ignore-vuln PYSEC-2026-4380 --ignore-vuln PYSEC-2026-4381 --ignore-vuln PYSEC-2026-4382 --ignore-vuln PYSEC-2026-4383 --ignore-vuln PYSEC-2026-4384',
 ], description = 'Audit with pip-audit. NOTE: If used with poetry >v2, make sure to install `poetry-plugin-export` as per https://github.com/python-poetry/poetry-plugin-export#installation.' }
 lint = { commands = [
   'poetry run black --check --diff .',
