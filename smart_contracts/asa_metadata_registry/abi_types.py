@@ -2,10 +2,10 @@ from typing import Literal, TypeAlias
 
 from algopy import Bytes, FixedBytes, Struct, UInt64, arc4
 
-# Type Aliases
-MicroAlgo: TypeAlias = UInt64
-Timestamp: TypeAlias = UInt64
-Hash: TypeAlias = FixedBytes[Literal[32]]
+# Type Aliases (called as constructors: `type` aliases are not callable)
+MicroAlgo: TypeAlias = UInt64  # noqa: UP040
+Timestamp: TypeAlias = UInt64  # noqa: UP040
+Hash: TypeAlias = FixedBytes[Literal[32]]  # noqa: UP040
 
 
 class MetadataHeader(Struct, kw_only=True):
