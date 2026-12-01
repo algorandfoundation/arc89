@@ -34,6 +34,7 @@ def _has_lone_surrogate(value: object) -> bool:
 
 def _parse_int(literal: str) -> int | float:
     # `-0` is not a JSON Uint64 (no sign): keep it apart from `0`
+    _parse_float(literal)
     return -0.0 if literal == "-0" else int(literal)
 
 
