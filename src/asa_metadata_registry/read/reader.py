@@ -161,7 +161,9 @@ class AsaMetadataRegistryRead:
         if self.netauth is not None:
             # The configured spelling, or an equivalent one for the connected network
             if uri.netauth != self.netauth and not (
-                gh is not None and netauth_matches_genesis(uri.netauth, gh)
+                gh is not None
+                and netauth_matches_genesis(self.netauth, gh)
+                and netauth_matches_genesis(uri.netauth, gh)
             ):
                 raise RegistryResolutionError(
                     f"URI netauth {uri.netauth!r} does not match {self.netauth!r}"
