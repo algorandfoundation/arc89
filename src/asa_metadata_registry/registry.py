@@ -162,11 +162,16 @@ class AsaMetadataRegistry:
             algod=algod,
             app_client=app_client,
         )
-        gh = registry._genesis_hash()
-        if gh is not None and gh != deployment.genesis_hash_b64:
-            raise RegistryResolutionError(
-                f"The connected network is not {network!r} (genesis hash {gh})"
+        genesis_hashes = [registry._genesis_hash()]
+        if algod is not None and app_client is not None:
+            genesis_hashes.append(
+                AlgodBoxReader(app_client.algorand.client.algod).get_genesis_hash_b64()
             )
+        for gh in genesis_hashes:
+            if gh is not None and gh != deployment.genesis_hash_b64:
+                raise RegistryResolutionError(
+                    f"The connected network is not {network!r} (genesis hash {gh})"
+                )
         return registry
 
     @classmethod
