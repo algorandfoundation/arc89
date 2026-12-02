@@ -77,6 +77,7 @@ class TestWriteOptions:
         opts = WriteOptions()
         assert opts.extra_resources == 0
         assert opts.fee_padding_txns == 0
+        assert opts.fee_pool is None
         assert opts.cover_app_call_inner_transaction_fees is True
         assert opts.populate_app_call_resources is True
 
@@ -92,6 +93,7 @@ class TestWriteOptions:
         assert opts.fee_padding_txns == 2
         assert opts.cover_app_call_inner_transaction_fees is False
         assert opts.populate_app_call_resources is False
+        assert WriteOptions(*(5, 2, False, False)) == opts  # positional order
 
 
 # ================================================================
@@ -1240,6 +1242,33 @@ class TestEdgeCases:
             asset_manager=asset_manager, metadata=metadata, options=options
         )
         assert isinstance(mbr_delta, MbrDelta)
+
+    def test_build_with_fee_pool_skips_the_probe(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+        arc_89_asa: int,
+    ) -> None:
+        """An explicit fee pool is used as is, with no simulate of the group."""
+        build = Mock()
+        probe_free = AsaMetadataRegistryWrite(client=Mock())
+        sized = probe_free._sized(build, WriteOptions(fee_pool=7))
+        assert sized is build.return_value
+        build.assert_called_once_with(7)
+        build.return_value.simulate.assert_not_called()
+
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        metadata = AssetMetadata.from_json(
+            asset_id=arc_89_asa,
+            json_obj={"name": "Fee Pool"},
+        )
+        composer = writer.build_create_metadata_group(
+            asset_manager=asset_manager,
+            metadata=metadata,
+            options=WriteOptions(fee_pool=12_345),
+        )
+        txns = composer.composer().build().atc.clone().txn_list
+        assert sum(t.txn.fee for t in txns) == 12_345
 
     def test_create_with_extra_resources(
         self,

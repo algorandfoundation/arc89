@@ -201,6 +201,8 @@ class WriteOptions:
     - The fee pool is the fee simulate reports for the group (one simulate per build).
     - `fee_padding_txns` adds extra min-fee units to the fee pool, for what the unsigned
       probe cannot see (signature surcharges, state changed before the send).
+    - `fee_pool` (microAlgos) sets the fee pool as is and skips the simulate: for groups
+      valid only inside a larger group, which the caller sizes.
     - The groups carry no resource references: with `populate_app_call_resources=False`
       the caller must add them to the composer.
     - The MBR payment is built with the group: send it within the validity window.
@@ -210,10 +212,13 @@ class WriteOptions:
     fee_padding_txns: int = 0
     cover_app_call_inner_transaction_fees: bool = True
     populate_app_call_resources: bool = True
+    fee_pool: int | None = None
 
     def __post_init__(self) -> None:
         if self.extra_resources < 0 or self.fee_padding_txns < 0:
             raise ValueError("extra_resources and fee_padding_txns must be >= 0")
+        if self.fee_pool is not None and self.fee_pool < 0:
+            raise ValueError("fee_pool must be >= 0")
 
 
 @dataclass(slots=True)
@@ -264,6 +269,8 @@ class AsaMetadataRegistryWrite:
         options: WriteOptions,
     ) -> AsaMetadataRegistryComposer:
         """Build the group with the fee simulate reports for it (`group-usage`)."""
+        if options.fee_pool is not None:
+            return build(options.fee_pool)
         min_fee = self.client.algorand.get_suggested_params().min_fee
         probe = build(_FEE_PROBE_TXNS * min_fee)
         response = probe.simulate(

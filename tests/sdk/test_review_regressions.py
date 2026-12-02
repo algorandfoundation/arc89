@@ -162,7 +162,9 @@ class TestModelsAndOptions:
         buffer[9:13] = b"evil"
         assert metadata.body.raw_bytes == b'{"name":"good"}'
 
-    @pytest.mark.parametrize("field", ["extra_resources", "fee_padding_txns"])
+    @pytest.mark.parametrize(
+        "field", ["extra_resources", "fee_padding_txns", "fee_pool"]
+    )
     def test_write_options_reject_negative_values(self, field: str) -> None:
         with pytest.raises(ValueError):
             WriteOptions(**{field: -1})
