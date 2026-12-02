@@ -34,7 +34,10 @@ from asa_metadata_registry import (
     ReversibleFlags,
 )
 from asa_metadata_registry import constants as const
-from asa_metadata_registry.errors import MetadataHashMismatchError
+from asa_metadata_registry.errors import (
+    AsaNotFoundError,
+    MetadataHashMismatchError,
+)
 from asa_metadata_registry.generated.asa_metadata_registry_client import (
     AsaMetadataRegistryClient,
 )
@@ -388,7 +391,7 @@ class TestEnsureExistsAndNotAlreadyMigrated:
     ) -> None:
         """Test that validation fails for assets that do not exist."""
         # Should raise
-        with pytest.raises(ValueError, match="does not exist"):
+        with pytest.raises(AsaNotFoundError, match="does not exist"):
             _ensure_exists_and_not_already_migrated(
                 registry=registry_with_write,
                 asset_id=2**63 - 1,

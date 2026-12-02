@@ -10,7 +10,11 @@ from algosdk.transaction import Transaction
 from . import bitmasks
 from . import constants as const
 from .codec import Arc90Compliance, Arc90Uri
-from .errors import MetadataHashMismatchError, MissingAppClientError
+from .errors import (
+    AsaNotFoundError,
+    MetadataHashMismatchError,
+    MissingAppClientError,
+)
 from .hashing import compute_arc3_metadata_hash
 from .models import AssetMetadata, MetadataFlags
 from .registry import AsaMetadataRegistry
@@ -89,7 +93,7 @@ def _ensure_exists_and_not_already_migrated(
 ) -> None:
     existence = registry.read.arc89_check_metadata_exists(asset_id=asset_id)
     if not existence.asa_exists:
-        raise ValueError(f"ASA {asset_id} does not exist")
+        raise AsaNotFoundError(f"ASA {asset_id} does not exist")
     if existence.metadata_exists:
         raise ValueError(
             f"ASA {asset_id} already has metadata in this registry; migration is not allowed"

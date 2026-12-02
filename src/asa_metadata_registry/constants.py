@@ -12,7 +12,7 @@ TESTNET_GH_B64: Final[str] = "SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI="
 # ---------------------------------------------------------------------------
 # AVM constants
 # ---------------------------------------------------------------------------
-MAX_GROUP_SIZE: Final[int] = 16
+MAX_GROUP_SIZE: Final[int] = 16  # SDK only
 
 MAX_BOX_SIZE: Final[int] = 32768
 MAX_STK_SIZE: Final[int] = 4096
@@ -86,6 +86,7 @@ ARC90_URI_APP_PATH_NAME: Final[bytes] = b"app"
 ARC90_URI_BOX_QUERY_NAME: Final[bytes] = b"box"
 
 ARC90_URI_PATH_SEP: Final[bytes] = b"/"
+ARC90_URI_FRAGMENT_SEP: Final[bytes] = b"#"
 
 ARC90_URI_SCHEME: Final[bytes] = ARC90_URI_SCHEME_NAME + b"://"
 ARC90_URI_APP_PATH: Final[bytes] = ARC90_URI_APP_PATH_NAME + ARC90_URI_PATH_SEP
@@ -99,7 +100,17 @@ ARC90_URI_BOX_QUERY: Final[bytes] = b"?" + ARC90_URI_BOX_QUERY_NAME + b"="
 HEADER_HASH_OP_BUDGET: Final[int] = 110
 PAGE_HASH_OP_BUDGET: Final[int] = 230
 ASA_URL_CHECK_OP_BUDGET: Final[int] = 400
+# Reserved by the head call for each remaining Group txn (>= arc89_extra_payload cost)
 GROUP_TAIL_OP_BUDGET_PER_TXN: Final[int] = 150
+# From the entry of a write call to its first budget guard (or to its end)
+ENTRY_OP_BUDGET: Final[int] = 250
+# From the last hash guard to the next guard (or to the end of the call), on top of
+# PAGE_HASH_OP_BUDGET (and of HEADER_HASH_OP_BUDGET, if the Metadata is empty)
+UPDATE_END_OP_BUDGET: Final[int] = 30
+CREATE_END_OP_BUDGET: Final[int] = 160
+EMPTY_METADATA_END_OP_BUDGET: Final[int] = 160
+# From the ASA Metadata Hash copy to the next guard (or to the end of the call)
+AM_CREATE_END_OP_BUDGET: Final[int] = 250
 
 # (bool,uint64,byte[]), ABI tuple are encoded a head(...) || tail(...)
 ARC89_GET_METADATA_RETURN_FIXED_SIZE: Final[int] = (
@@ -115,6 +126,7 @@ ARC89_GET_METADATA_RETURN_FIXED_SIZE: Final[int] = (
 # arc89_extra_payload(asset_id, payload)
 ARC89_EXTRA_PAYLOAD_ARG_ASSET_ID: Final[int] = 1
 ARC89_EXTRA_PAYLOAD_ARG_PAYLOAD: Final[int] = 2
+ARC89_HEAD_CALL_ARG_ASSET_ID: Final[int] = 1
 
 # Pagination
 # Fixed length arguments occupy separate ApplicationArgs entries. They count toward
