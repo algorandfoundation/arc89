@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import cast
 
 from algokit_utils import (
@@ -35,12 +35,6 @@ from asa_metadata_registry.generated.asa_metadata_registry_client import (
     AsaMetadataRegistryComposer,
     MbrDelta,
 )
-from asa_metadata_registry.write.writer import (
-    _ARC89_CREATE_METADATA_FIXED_SIZE,
-    _ARC89_EXTRA_PAYLOAD_FIXED_SIZE,
-    _ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE,
-    _app_args_surcharge_fee,
-)
 
 # =============================================================================
 # Test Constants
@@ -52,9 +46,33 @@ NON_EXISTENT_ASA_ID = 420
 _BOX_REFERENCE_SIZE = 2_048
 _BOX_REFERENCES_PER_APP_CALL = 8
 
+_ARC89_CREATE_METADATA_FIXED_SIZE = (
+    const.ARC4_METHOD_SELECTOR_SIZE
+    + const.UINT64_SIZE
+    + const.BYTE_SIZE
+    + const.BYTE_SIZE
+    + const.UINT16_SIZE
+    + const.ARC4_DYNAMIC_LENGTH_SIZE
+)
+_ARC89_EXTRA_PAYLOAD_FIXED_SIZE = (
+    const.ARC4_METHOD_SELECTOR_SIZE + const.UINT64_SIZE + const.ARC4_DYNAMIC_LENGTH_SIZE
+)
+_ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE = (
+    const.ARC4_METHOD_SELECTOR_SIZE
+    + const.UINT64_SIZE
+    + const.UINT16_SIZE
+    + const.ARC4_DYNAMIC_LENGTH_SIZE
+)
+
 # =============================================================================
 # Common Helper Functions
 # =============================================================================
+
+
+def _app_args_surcharge_fee(min_fee: int, app_args_total_sizes: Sequence[int]) -> int:
+    """Return the pooled protocol surcharge for app args above 2,048 bytes."""
+    excess_bytes = sum(max(0, size - 2048) for size in app_args_total_sizes)
+    return -(-min_fee * excess_bytes * 100 // 1_000_000)
 
 
 def _get_min_fee(client: AsaMetadataRegistryClient) -> int:
@@ -761,7 +779,7 @@ def build_replace_metadata_larger_composer(
         params=CommonAppCallParams(
             sender=sender.address,
             static_fee=AlgoAmount(
-                micro_algo=(len(chunks) + 1 + tail_budget_txns(len(chunks) - 1))
+                micro_algo=(len(chunks) + 2 + tail_budget_txns(len(chunks) - 1))
                 * min_fee
                 + surcharge
             ),

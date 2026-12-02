@@ -21,6 +21,7 @@ from algokit_utils import (
     AssetCreateParams,
     AssetDestroyParams,
     CommonAppCallParams,
+    LogicError,
     SendParams,
     SigningAccount,
 )
@@ -56,10 +57,10 @@ from asa_metadata_registry.generated.asa_metadata_registry_client import (
 )
 from asa_metadata_registry.hashing import compute_arc3_metadata_hash
 from asa_metadata_registry.write.writer import (
-    _app_args_surcharge_fee,
     _append_extra_resources,
     _chunks_for_slice,
 )
+from smart_contracts.asa_metadata_registry import errors as err
 from tests.helpers.factories import create_arc3_payload, create_test_metadata
 from tests.helpers.utils import create_metadata
 
@@ -130,12 +131,6 @@ class TestChunkingHelpers:
             _chunks_for_slice(b"test", max_size=0)
         with pytest.raises(ValueError, match="max_size must be > 0"):
             _chunks_for_slice(b"test", max_size=-1)
-
-    def test_app_args_surcharge_fee(self) -> None:
-        """Test exact pooled fee rounding for oversized application arguments."""
-        assert _app_args_surcharge_fee(1000, [2048]) == 0
-        assert _app_args_surcharge_fee(1000, [4112]) == 207
-        assert _app_args_surcharge_fee(1000, [4112, 4108]) == 413
 
 
 class TestComposerHelpers:
@@ -1528,13 +1523,38 @@ class TestBuildReplaceMetadataSliceGroup:
         params = writer._params()
         # Create payload larger than replace_payload_max_size
         large_payload = b"x" * (params.replace_payload_max_size * 2 + 100)
+        # The fee probe simulates the group: the payload exceeds the Metadata size
+        with pytest.raises(LogicError, match=err.EXCEEDS_METADATA_SIZE):
+            writer.build_replace_metadata_slice_group(
+                asset_manager=asset_manager,
+                asset_id=mutable_short_metadata.asset_id,
+                offset=10,
+                payload=large_payload,
+            )
+
+    def test_build_group_fee_is_exact(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+        mutable_short_metadata: AssetMetadata,
+    ) -> None:
+        """Test that the group pays the fee simulate reports for it."""
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
         composer = writer.build_replace_metadata_slice_group(
             asset_manager=asset_manager,
             asset_id=mutable_short_metadata.asset_id,
-            offset=10,
-            payload=large_payload,
+            offset=0,
+            payload=b"x",
         )
-        assert composer is not None
+        response = composer.simulate(
+            allow_unnamed_resources=True, skip_signatures=True
+        ).simulate_response
+        assert response is not None
+        group = response["txn-groups"][0]
+        min_fee = asa_metadata_registry_client.algorand.get_suggested_params().min_fee
+        assert group["group-fees-paid"] == -(
+            -min_fee * group["group-usage"] // 1_000_000
+        )
 
     def test_build_slice_with_options(
         self,
