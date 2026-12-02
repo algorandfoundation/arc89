@@ -5,8 +5,52 @@ on:
   pull_request:
 
 jobs:
-  validate:
+  checks:
     runs-on: "ubuntu-latest"
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+
+      - name: Install poetry
+        run: |
+          pipx install poetry
+          pipx inject poetry poetry-plugin-export
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: "poetry"
+
+      - name: Install algokit
+        run: pipx install algokit
+
+      - name: Bootstrap dependencies
+        run: algokit project bootstrap all
+
+      - name: Audit python dependencies
+        run: algokit project run audit
+
+      - name: Lint and format python dependencies
+        run: algokit project run lint
+
+      - name: Build smart contracts
+        run: algokit project run build
+
+      - name: Check output stability of the smart contracts
+        run: algokit project run ci-teal-diff
+
+  tests:
+    runs-on: "ubuntu-latest"
+    strategy:
+      fail-fast: false
+      matrix:
+        # One LocalNet per job: the suites never share a network
+        include:
+          - suite: smart_contract
+            paths: tests/smart_contract
+          - suite: sdk
+            paths: tests/sdk tests/test_metadata_size_fixtures.py
     steps:
       - name: Checkout source code
         uses: actions/checkout@v6
@@ -29,7 +73,7 @@ jobs:
         run: algokit localnet start
 
       - name: Bootstrap dependencies
-        run: algokit project bootstrap all 
+        run: algokit project bootstrap all
 
       - name: Configure git
         shell: bash
@@ -37,24 +81,9 @@ jobs:
           # set git user and email as test invoke git
           git config --global user.email "actions@github.com" && git config --global user.name "github-actions"
 
-      - name: Audit python dependencies
-        run: algokit project run audit 
-
-      - name: Lint and format python dependencies
-        run: algokit project run lint 
-
       - name: Run tests
-        shell: bash
-        run: |
-          set -o pipefail
-          algokit project run test 
+        run: poetry run pytest ${{ matrix.paths }}
 
-      - name: Build smart contracts
-        run: algokit project run build 
-
-      - name: Check output stability of the smart contracts
-        run: algokit project run ci-teal-diff
-
-      - if: ${{ github.actor != 'dependabot[bot]' }}
+      - if: ${{ matrix.suite == 'smart_contract' && github.actor != 'dependabot[bot]' }}
         name: Run deployer against LocalNet
-        run: algokit project deploy localnet 
+        run: algokit project deploy localnet
