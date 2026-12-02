@@ -93,6 +93,7 @@ class TestWriteOptions:
         assert opts.fee_padding_txns == 2
         assert opts.cover_app_call_inner_transaction_fees is False
         assert opts.populate_app_call_resources is False
+        assert WriteOptions(*(5, 2, False, False)) == opts  # positional order
 
 
 # ================================================================

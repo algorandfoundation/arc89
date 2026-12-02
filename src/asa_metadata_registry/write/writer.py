@@ -210,9 +210,9 @@ class WriteOptions:
 
     extra_resources: int = 0
     fee_padding_txns: int = 0
-    fee_pool: int | None = None
     cover_app_call_inner_transaction_fees: bool = True
     populate_app_call_resources: bool = True
+    fee_pool: int | None = None
 
     def __post_init__(self) -> None:
         if self.extra_resources < 0 or self.fee_padding_txns < 0:
