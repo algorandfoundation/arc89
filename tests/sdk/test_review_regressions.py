@@ -26,7 +26,7 @@ from asa_metadata_registry.validation import decode_metadata_json
 
 TESTNET_GH_URI = (
     f"algorand://gh:{b64url_encode(b64_decode(const.TESTNET_GH_B64))}"
-    "/app/772968354?box=AAAAAAAAMDk"
+    "/app/778764613?box=AAAAAAAAMDk"
 )
 
 
@@ -45,25 +45,25 @@ class TestNetwork:
         registry = AsaMetadataRegistry.for_network(
             "testnet", algod=_algod(const.TESTNET_GH_B64)
         )
-        assert registry.config.app_id == 772968354
+        assert registry.config.app_id == 778764613
 
     def test_arc90_uri_derives_the_netauth(self) -> None:
         registry = AsaMetadataRegistry.from_algod(
-            algod=_algod(const.TESTNET_GH_B64), app_id=772968354
+            algod=_algod(const.TESTNET_GH_B64), app_id=778764613
         )
         uri = registry.arc90_uri(asset_id=12345).to_uri()
-        assert uri == "algorand://net:testnet/app/772968354?box=AAAAAAAAMDk"
+        assert uri == "algorand://net:testnet/app/778764613?box=AAAAAAAAMDk"
 
     def test_equivalent_gh_netauth_is_accepted(self) -> None:
         reader = AsaMetadataRegistryRead(
-            app_id=772968354,
+            app_id=778764613,
             netauth="net:testnet",
             algod=AlgodBoxReader(_algod(const.TESTNET_GH_B64)),
         )
-        assert reader.resolve_arc90_uri(metadata_uri=TESTNET_GH_URI).app_id == 772968354
+        assert reader.resolve_arc90_uri(metadata_uri=TESTNET_GH_URI).app_id == 778764613
         with pytest.raises(RegistryResolutionError):
             reader.resolve_arc90_uri(
-                metadata_uri="algorand://app/772968354?box=AAAAAAAAMDk"
+                metadata_uri="algorand://app/778764613?box=AAAAAAAAMDk"
             )
 
     def test_trusted_versions_reach_the_reader(self) -> None:
@@ -138,8 +138,8 @@ class TestUriGrammar:
     @pytest.mark.parametrize(
         "uri",
         [
-            "algorand://net:testnet/app/772968354\n?box=AAAAAAAAMDk",
-            "algorand://net:testnet\n/app/772968354?box=AAAAAAAAMDk",
+            "algorand://net:testnet/app/778764613\n?box=AAAAAAAAMDk",
+            "algorand://net:testnet\n/app/778764613?box=AAAAAAAAMDk",
             "algorand://app/" + "1" * 5000 + "?box=AAAAAAAAMDk",
         ],
     )
