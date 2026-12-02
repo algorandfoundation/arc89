@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from algokit_utils import (
@@ -18,6 +18,7 @@ from .. import constants as const
 from .. import flags
 from ..codec import b64_decode
 from ..errors import (
+    AsaMetadataRegistryError,
     AsaNotFoundError,
     InvalidFlagIndexError,
     InvalidSliceError,
@@ -42,28 +43,8 @@ from ..validation import (
     validate_flag_properties,
 )
 
-_APP_ARGS_FREE_SIZE = 2048
-_APP_ARG_BYTE_SURCHARGE_FACTOR = 100  # millionths of the min fee
-_FEE_FACTOR_SCALE = 1_000_000
-
-_ARC89_CREATE_METADATA_FIXED_SIZE = (
-    const.ARC4_METHOD_SELECTOR_SIZE
-    + const.UINT64_SIZE
-    + const.BYTE_SIZE
-    + const.BYTE_SIZE
-    + const.UINT16_SIZE
-    + const.ARC4_DYNAMIC_LENGTH_SIZE
-)
-_ARC89_EXTRA_PAYLOAD_FIXED_SIZE = (
-    const.ARC4_METHOD_SELECTOR_SIZE + const.UINT64_SIZE + const.ARC4_DYNAMIC_LENGTH_SIZE
-)
-_ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE = (
-    const.ARC4_METHOD_SELECTOR_SIZE
-    + const.UINT64_SIZE
-    + const.UINT16_SIZE
-    + const.ARC4_DYNAMIC_LENGTH_SIZE
-)
-
+_FEE_USAGE_SCALE = 1_000_000  # `group-usage` is in millionths of the min fee
+_FEE_PROBE_TXNS = 4 * const.MAX_GROUP_SIZE  # min fees carried by the probing group
 
 _BOX_REFERENCE_BYTES = 2048  # Box I/O budget per box reference (consensus v41)
 _BOX_REFERENCES_PER_APP_CALL = 8
@@ -94,33 +75,12 @@ def _box_io_extra_resources(box_size: int, *, other_app_calls: int = 0) -> int:
     return max(0, needed_calls - other_app_calls)
 
 
-def _hash_budget_txns(total_pages: int) -> int:
-    """Opcode budget inner transactions to recompute the Metadata Hash over `total_pages`."""
-    # Calibrated on-chain: the first at two pages, then one every five pages.
-    return (total_pages + 3) // 5
-
-
-def _tail_budget_txns(trailing_calls: int) -> int:
-    """Budget inner transactions the head call issues for the calls after it."""
-    reserved = trailing_calls * const.GROUP_TAIL_OP_BUDGET_PER_TXN
-    return reserved // const.APP_CALL_OP_BUDGET + int(trailing_calls > 0)
-
-
 def _chunks_for_slice(payload: bytes, max_size: int) -> list[bytes]:
     if max_size <= 0:
         raise ValueError("max_size must be > 0")
     if payload == b"":
         return [b""]
     return [payload[i : i + max_size] for i in range(0, len(payload), max_size)]
-
-
-def _app_args_surcharge_fee(min_fee: int, app_args_total_sizes: Sequence[int]) -> int:
-    """Return the pooled protocol surcharge for app args above 2,048 bytes."""
-    excess_bytes = sum(
-        max(0, size - _APP_ARGS_FREE_SIZE) for size in app_args_total_sizes
-    )
-    numerator = min_fee * excess_bytes * _APP_ARG_BYTE_SURCHARGE_FACTOR
-    return (numerator + _FEE_FACTOR_SCALE - 1) // _FEE_FACTOR_SCALE
 
 
 def _append_extra_payload(
@@ -238,8 +198,9 @@ class WriteOptions:
     Notes:
     - Algorand supports *fee pooling* in groups; this SDK sets fee=0 on most txns
       and pools fees on the first app call via `static_fee`.
-    - `fee_padding_txns` adds extra min-fee units to the fee pool as a safety margin
-      to cover opcode budget inner transaction (related to metadata total pages).
+    - The fee pool is the fee simulate reports for the group (one simulate per build).
+    - `fee_padding_txns` adds extra min-fee units to the fee pool, for what the unsigned
+      probe cannot see (signature surcharges, state changed before the send).
     - The groups carry no resource references: with `populate_app_call_resources=False`
       the caller must add them to the composer.
     - The MBR payment is built with the group: send it within the validity window.
@@ -290,20 +251,29 @@ class AsaMetadataRegistryWrite:
         if signer is not None:
             self.client.algorand.account.set_signer(account.address, signer)
 
-    def _box_resources(
-        self, asset_id: int, *, hashing: bool, other_calls: int = 0
-    ) -> tuple[int, int]:
-        """(extra_resources calls, budget inner txns) to touch the current box of `asset_id`."""
+    def _box_extra_resources(self, asset_id: int) -> int:
+        """`extra_resources` calls to touch the current box of `asset_id`."""
         box = _parse_metadata_box(self.client, asset_id)
         if box is None:
-            return 0, 0
-        params = self._params()
-        extra = _box_io_extra_resources(params.header_size + box.body.size)
-        budget = 0
-        if hashing:
-            budget = _hash_budget_txns(box.body.total_pages(params))
-            budget += _tail_budget_txns(extra + other_calls)
-        return extra, budget
+            return 0
+        return _box_io_extra_resources(self._params().header_size + box.body.size)
+
+    def _sized(
+        self,
+        build: Callable[[int], AsaMetadataRegistryComposer],
+        options: WriteOptions,
+    ) -> AsaMetadataRegistryComposer:
+        """Build the group with the fee simulate reports for it (`group-usage`)."""
+        min_fee = self.client.algorand.get_suggested_params().min_fee
+        probe = build(_FEE_PROBE_TXNS * min_fee)
+        response = probe.simulate(
+            allow_unnamed_resources=True, skip_signatures=True
+        ).simulate_response
+        usage = (response or {}).get("txn-groups", [{}])[0].get("group-usage")
+        if usage is None:
+            raise AsaMetadataRegistryError("simulate did not report the group usage")
+        fee = -(-min_fee * usage // _FEE_USAGE_SCALE)
+        return build(fee + options.fee_padding_txns * min_fee)
 
     # ------------------------------------------------------------------
     # Group builders
@@ -342,75 +312,48 @@ class AsaMetadataRegistryWrite:
         # Build payment txn for MBR delta (fee pooled).
         pay_amount = mbr_delta.amount if mbr_delta.is_positive else 0
 
-        mbr_payment = self.client.algorand.create_transaction.payment(
-            PaymentParams(
-                sender=asset_manager.address,
-                receiver=self.client.app_address,
-                amount=AlgoAmount(micro_algo=pay_amount),
-                static_fee=AlgoAmount(micro_algo=0),
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            mbr_payment = self.client.algorand.create_transaction.payment(
+                PaymentParams(
+                    sender=asset_manager.address,
+                    receiver=self.client.app_address,
+                    amount=AlgoAmount(micro_algo=pay_amount),
+                    static_fee=AlgoAmount(micro_algo=0),
+                )
             )
-        )
+            composer = self.client.new_group()
+            composer.arc89_create_metadata(
+                args=(
+                    metadata.asset_id,
+                    metadata.flags.reversible_byte,
+                    metadata.flags.irreversible_byte,
+                    metadata.body.size,
+                    chunks[0],
+                    mbr_payment,
+                ),
+                params=CommonAppCallParams(
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
+                ),
+            )
 
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        # Calculate transaction count for fee pooling
-        base_txn_count = (
-            1  # main app call (arc89_create_metadata)
-            + (len(chunks) - 1)  # extra payload calls
-            + 1  # MBR payment transaction
-            + io_extra
-            + opt.extra_resources  # optional extra resources
-        )
-
-        # Opcode budget inner transactions: metadata hashing, native Asset URL check, tail
-        base_txn_count += int(not metadata.is_empty) + int(metadata.is_arc89_native)
-        base_txn_count += _tail_budget_txns(
-            len(chunks)
-            - 1
-            + io_extra
-            + opt.extra_resources
-            + int(not metadata.is_empty)
-        )
-
-        # Calculate total fee pool including padding
-        app_args_sizes = [
-            _ARC89_CREATE_METADATA_FIXED_SIZE + len(chunks[0]),
-            *(_ARC89_EXTRA_PAYLOAD_FIXED_SIZE + len(chunk) for chunk in chunks[1:]),
-        ]
-        fee_pool = (
-            base_txn_count + opt.fee_padding_txns
-        ) * min_fee + _app_args_surcharge_fee(min_fee, app_args_sizes)
-
-        composer = self.client.new_group()
-        composer.arc89_create_metadata(
-            args=(
-                metadata.asset_id,
-                metadata.flags.reversible_byte,
-                metadata.flags.irreversible_byte,
-                metadata.body.size,
-                chunks[0],
-                mbr_payment,
-            ),
-            params=CommonAppCallParams(
+            _append_extra_payload(
+                composer,
+                asset_id=metadata.asset_id,
+                chunks=chunks,
                 sender=asset_manager.address,
                 signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
+            )
+            _append_extra_resources(
+                composer,
+                count=io_extra + opt.extra_resources,
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+            )
+            return composer
 
-        _append_extra_payload(
-            composer,
-            asset_id=metadata.asset_id,
-            chunks=chunks,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
-        _append_extra_resources(
-            composer,
-            count=io_extra + opt.extra_resources + int(not metadata.is_empty),
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
-        return composer
+        return self._sized(build, opt)
 
     def build_replace_metadata_group(
         self,
@@ -457,65 +400,37 @@ class AsaMetadataRegistryWrite:
         params = self._params()
         metadata.body.validate_size(params)
         chunks = _chunks_for_replace(metadata, params)
-        equal_size = metadata.body.size == current_size
         # The whole existing box is touched (resize), size the I/O budget on it.
         io_extra = _box_io_extra_resources(
             params.header_size + current_size, other_app_calls=len(chunks) - 1
         )
 
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        base_txn_count = (
-            1  # main app call (arc89_replace_metadata)
-            + (len(chunks) - 1)  # extra payload calls
-            + io_extra
-            + options.extra_resources  # optional extra resources
-            + int(not metadata.is_empty)  # extra_resources call
-            + int(not metadata.is_empty)  # hash-budget inner transaction
-            + _tail_budget_txns(
-                len(chunks)
-                - 1
-                + io_extra
-                + options.extra_resources
-                + int(not metadata.is_empty)
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            composer = self.client.new_group()
+            composer.arc89_replace_metadata(
+                args=(metadata.asset_id, metadata.body.size, chunks[0]),
+                params=CommonAppCallParams(
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
+                ),
             )
-        )
-
-        # MBR refund inner payment transaction (only when size is smaller, not equal)
-        if not equal_size:
-            base_txn_count += 1
-
-        # Calculate total fee pool including padding
-        app_args_sizes = [
-            _ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE + len(chunks[0]),
-            *(_ARC89_EXTRA_PAYLOAD_FIXED_SIZE + len(chunk) for chunk in chunks[1:]),
-        ]
-        fee_pool = (
-            base_txn_count + options.fee_padding_txns
-        ) * min_fee + _app_args_surcharge_fee(min_fee, app_args_sizes)
-
-        composer = self.client.new_group()
-        composer.arc89_replace_metadata(
-            args=(metadata.asset_id, metadata.body.size, chunks[0]),
-            params=CommonAppCallParams(
+            _append_extra_payload(
+                composer,
+                asset_id=metadata.asset_id,
+                chunks=chunks,
                 sender=asset_manager.address,
                 signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
-        _append_extra_payload(
-            composer,
-            asset_id=metadata.asset_id,
-            chunks=chunks,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
-        _append_extra_resources(
-            composer,
-            count=io_extra + options.extra_resources + int(not metadata.is_empty),
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
-        return composer
+            )
+            _append_extra_resources(
+                composer,
+                count=io_extra + options.extra_resources,
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+            )
+            return composer
+
+        return self._sized(build, options)
 
     def _build_replace_larger(
         self,
@@ -537,65 +452,41 @@ class AsaMetadataRegistryWrite:
         )
 
         pay_amount = mbr_delta.amount if mbr_delta.is_positive else 0
-        mbr_payment = self.client.algorand.create_transaction.payment(
-            PaymentParams(
-                sender=asset_manager.address,
-                receiver=self.client.app_address,
-                amount=AlgoAmount(micro_algo=pay_amount),
-                static_fee=AlgoAmount(micro_algo=0),
+
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            mbr_payment = self.client.algorand.create_transaction.payment(
+                PaymentParams(
+                    sender=asset_manager.address,
+                    receiver=self.client.app_address,
+                    amount=AlgoAmount(micro_algo=pay_amount),
+                    static_fee=AlgoAmount(micro_algo=0),
+                )
             )
-        )
-
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        txn_count = (
-            1  # main app call (arc89_replace_metadata_larger)
-            + (len(chunks) - 1)  # extra payload calls
-            + 1  # MBR payment transaction
-            + io_extra
-            + options.extra_resources  # optional extra resources
-            + int(not metadata.is_empty)  # extra_resources call
-            + int(not metadata.is_empty)  # hash-budget inner transaction
-            + _tail_budget_txns(
-                len(chunks)
-                - 1
-                + io_extra
-                + options.extra_resources
-                + int(not metadata.is_empty)
+            composer = self.client.new_group()
+            composer.arc89_replace_metadata_larger(
+                args=(metadata.asset_id, metadata.body.size, chunks[0], mbr_payment),
+                params=CommonAppCallParams(
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
+                ),
             )
-        )
-
-        # Calculate total fee pool including padding
-        app_args_sizes = [
-            _ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE + len(chunks[0]),
-            *(_ARC89_EXTRA_PAYLOAD_FIXED_SIZE + len(chunk) for chunk in chunks[1:]),
-        ]
-        fee_pool = (
-            txn_count + options.fee_padding_txns
-        ) * min_fee + _app_args_surcharge_fee(min_fee, app_args_sizes)
-
-        composer = self.client.new_group()
-        composer.arc89_replace_metadata_larger(
-            args=(metadata.asset_id, metadata.body.size, chunks[0], mbr_payment),
-            params=CommonAppCallParams(
+            _append_extra_payload(
+                composer,
+                asset_id=metadata.asset_id,
+                chunks=chunks,
                 sender=asset_manager.address,
                 signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
-        _append_extra_payload(
-            composer,
-            asset_id=metadata.asset_id,
-            chunks=chunks,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
-        _append_extra_resources(
-            composer,
-            count=io_extra + options.extra_resources + int(not metadata.is_empty),
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
-        return composer
+            )
+            _append_extra_resources(
+                composer,
+                count=io_extra + options.extra_resources,
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+            )
+            return composer
+
+        return self._sized(build, options)
 
     def build_replace_metadata_slice_group(
         self,
@@ -617,60 +508,45 @@ class AsaMetadataRegistryWrite:
         params = self._params()
 
         chunks = _chunks_for_slice(payload, params.replace_payload_max_size)
-        io_extra, budget = self._box_resources(
-            asset_id, hashing=True, other_calls=len(chunks) - 1 + opt.extra_resources
-        )
-        io_extra = max(0, io_extra - (len(chunks) - 1))
-        if len(chunks) > 1 and io_extra + opt.extra_resources == 0:
-            # The last slice call needs a call after it, or it runs out of opcode budget
-            io_extra = 1
+        io_extra = max(0, self._box_extra_resources(asset_id) - (len(chunks) - 1))
 
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        txn_count = (
-            len(chunks)  # main app calls (arc89_replace_metadata_slice)
-            + budget * len(chunks)  # hash recomputed by every slice call
-            + io_extra
-            + opt.extra_resources  # optional extra resources
-        )
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            composer = self.client.new_group()
 
-        # Calculate total fee pool including padding
-        app_args_sizes = [
-            _ARC89_REPLACE_METADATA_SLICE_FIXED_SIZE + len(chunk) for chunk in chunks
-        ]
-        fee_pool = (
-            txn_count + opt.fee_padding_txns
-        ) * min_fee + _app_args_surcharge_fee(min_fee, app_args_sizes)
-
-        composer = self.client.new_group()
-
-        # First call pays pooled fees.
-        composer.arc89_replace_metadata_slice(
-            args=(asset_id, offset, chunks[0]),
-            params=CommonAppCallParams(
-                sender=asset_manager.address,
-                signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
-
-        # Subsequent calls have 0 fee.
-        for i, chunk in enumerate(chunks[1:], start=1):
+            # First call pays pooled fees.
             composer.arc89_replace_metadata_slice(
-                args=(asset_id, offset + i * params.replace_payload_max_size, chunk),
+                args=(asset_id, offset, chunks[0]),
                 params=CommonAppCallParams(
                     sender=asset_manager.address,
                     signer=asset_manager.signer,
-                    static_fee=AlgoAmount(micro_algo=0),
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
                 ),
             )
 
-        _append_extra_resources(
-            composer,
-            count=io_extra + opt.extra_resources,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
-        return composer
+            # Subsequent calls have 0 fee.
+            for i, chunk in enumerate(chunks[1:], start=1):
+                composer.arc89_replace_metadata_slice(
+                    args=(
+                        asset_id,
+                        offset + i * params.replace_payload_max_size,
+                        chunk,
+                    ),
+                    params=CommonAppCallParams(
+                        sender=asset_manager.address,
+                        signer=asset_manager.signer,
+                        static_fee=AlgoAmount(micro_algo=0),
+                    ),
+                )
+
+            _append_extra_resources(
+                composer,
+                count=io_extra + opt.extra_resources,
+                sender=asset_manager.address,
+                signer=asset_manager.signer,
+            )
+            return composer
+
+        return self._sized(build, opt)
 
     def build_delete_metadata_group(
         self,
@@ -681,35 +557,27 @@ class AsaMetadataRegistryWrite:
     ) -> AsaMetadataRegistryComposer:
         self._use_signer(asset_manager)
         opt = options or WriteOptions()
-        io_extra, _ = self._box_resources(asset_id, hashing=False)
+        io_extra = self._box_extra_resources(asset_id)
 
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        txn_count = (
-            1  # main app call (arc89_delete_metadata)
-            + 1  # MBR refund inner payment transaction
-            + io_extra
-            + opt.extra_resources  # optional extra resources
-        )
-
-        # Calculate total fee pool including padding
-        fee_pool = (txn_count + opt.fee_padding_txns) * min_fee
-
-        composer = self.client.new_group()
-        composer.arc89_delete_metadata(
-            args=(asset_id,),
-            params=CommonAppCallParams(
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            composer = self.client.new_group()
+            composer.arc89_delete_metadata(
+                args=(asset_id,),
+                params=CommonAppCallParams(
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
+                ),
+            )
+            _append_extra_resources(
+                composer,
+                count=io_extra + opt.extra_resources,
                 sender=asset_manager.address,
                 signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
-        _append_extra_resources(
-            composer,
-            count=io_extra + opt.extra_resources,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
-        return composer
+            )
+            return composer
+
+        return self._sized(build, opt)
 
     # ------------------------------------------------------------------
     # High-level send helpers
@@ -907,30 +775,27 @@ class AsaMetadataRegistryWrite:
 
         self._use_signer(asset_manager)
         opt = options or WriteOptions()
-        io_extra, budget = self._box_resources(
-            asset_id, hashing=True, other_calls=opt.extra_resources
-        )
+        io_extra = self._box_extra_resources(asset_id)
 
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        fee_pool = (
-            1 + budget + io_extra + opt.extra_resources + opt.fee_padding_txns
-        ) * min_fee
-
-        composer = self.client.new_group()
-        composer.arc89_set_reversible_flag(
-            args=(asset_id, flag_index, value),
-            params=CommonAppCallParams(
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            composer = self.client.new_group()
+            composer.arc89_set_reversible_flag(
+                args=(asset_id, flag_index, value),
+                params=CommonAppCallParams(
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
+                ),
+            )
+            _append_extra_resources(
+                composer,
+                count=io_extra + opt.extra_resources,
                 sender=asset_manager.address,
                 signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
-        _append_extra_resources(
-            composer,
-            count=io_extra + opt.extra_resources,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
+            )
+            return composer
+
+        composer = self._sized(build, opt)
 
         if send_params is None:
             send_params = SendParams(
@@ -956,30 +821,27 @@ class AsaMetadataRegistryWrite:
 
         self._use_signer(asset_manager)
         opt = options or WriteOptions()
-        io_extra, budget = self._box_resources(
-            asset_id, hashing=True, other_calls=opt.extra_resources
-        )
+        io_extra = self._box_extra_resources(asset_id)
 
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        fee_pool = (
-            1 + budget + io_extra + opt.extra_resources + opt.fee_padding_txns
-        ) * min_fee
-
-        composer = self.client.new_group()
-        composer.arc89_set_irreversible_flag(
-            args=(asset_id, flag_index),
-            params=CommonAppCallParams(
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            composer = self.client.new_group()
+            composer.arc89_set_irreversible_flag(
+                args=(asset_id, flag_index),
+                params=CommonAppCallParams(
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
+                ),
+            )
+            _append_extra_resources(
+                composer,
+                count=io_extra + opt.extra_resources,
                 sender=asset_manager.address,
                 signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
-        _append_extra_resources(
-            composer,
-            count=io_extra + opt.extra_resources,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
+            )
+            return composer
+
+        composer = self._sized(build, opt)
 
         if send_params is None:
             send_params = SendParams(
@@ -998,30 +860,27 @@ class AsaMetadataRegistryWrite:
     ) -> None:
         self._use_signer(asset_manager)
         opt = options or WriteOptions()
-        io_extra, budget = self._box_resources(
-            asset_id, hashing=True, other_calls=opt.extra_resources
-        )
+        io_extra = self._box_extra_resources(asset_id)
 
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        fee_pool = (
-            1 + budget + io_extra + opt.extra_resources + opt.fee_padding_txns
-        ) * min_fee
-
-        composer = self.client.new_group()
-        composer.arc89_set_immutable(
-            args=(asset_id,),
-            params=CommonAppCallParams(
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            composer = self.client.new_group()
+            composer.arc89_set_immutable(
+                args=(asset_id,),
+                params=CommonAppCallParams(
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
+                ),
+            )
+            _append_extra_resources(
+                composer,
+                count=io_extra + opt.extra_resources,
                 sender=asset_manager.address,
                 signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
-        _append_extra_resources(
-            composer,
-            count=io_extra + opt.extra_resources,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
+            )
+            return composer
+
+        composer = self._sized(build, opt)
 
         if send_params is None:
             send_params = SendParams(
@@ -1041,28 +900,27 @@ class AsaMetadataRegistryWrite:
     ) -> None:
         self._use_signer(asset_manager)
         opt = options or WriteOptions()
-        io_extra, budget = self._box_resources(asset_id, hashing=False)
+        io_extra = self._box_extra_resources(asset_id)
 
-        min_fee = self.client.algorand.get_suggested_params().min_fee
-        fee_pool = (
-            1 + budget + io_extra + opt.extra_resources + opt.fee_padding_txns
-        ) * min_fee
-
-        composer = self.client.new_group()
-        composer.arc89_migrate_metadata(
-            args=(asset_id, new_registry_id),
-            params=CommonAppCallParams(
+        def build(fee_pool: int) -> AsaMetadataRegistryComposer:
+            composer = self.client.new_group()
+            composer.arc89_migrate_metadata(
+                args=(asset_id, new_registry_id),
+                params=CommonAppCallParams(
+                    sender=asset_manager.address,
+                    signer=asset_manager.signer,
+                    static_fee=AlgoAmount(micro_algo=fee_pool),
+                ),
+            )
+            _append_extra_resources(
+                composer,
+                count=io_extra + opt.extra_resources,
                 sender=asset_manager.address,
                 signer=asset_manager.signer,
-                static_fee=AlgoAmount(micro_algo=fee_pool),
-            ),
-        )
-        _append_extra_resources(
-            composer,
-            count=io_extra + opt.extra_resources,
-            sender=asset_manager.address,
-            signer=asset_manager.signer,
-        )
+            )
+            return composer
+
+        composer = self._sized(build, opt)
 
         if send_params is None:
             send_params = SendParams(

@@ -95,6 +95,15 @@ PAGE_HASH_OP_BUDGET: Final[int] = 230
 ASA_URL_CHECK_OP_BUDGET: Final[int] = 400
 # Reserved by the head call for each remaining Group txn (>= arc89_extra_payload cost)
 GROUP_TAIL_OP_BUDGET_PER_TXN: Final[int] = 150
+# From the entry of a write call to its first budget guard (or to its end)
+ENTRY_OP_BUDGET: Final[int] = 250
+# From the last hash guard to the next guard (or to the end of the call), on top of
+# PAGE_HASH_OP_BUDGET (and of HEADER_HASH_OP_BUDGET, if the Metadata is empty)
+UPDATE_END_OP_BUDGET: Final[int] = 30
+CREATE_END_OP_BUDGET: Final[int] = 160
+EMPTY_METADATA_END_OP_BUDGET: Final[int] = 160
+# From the ASA Metadata Hash copy to the next guard (or to the end of the call)
+AM_CREATE_END_OP_BUDGET: Final[int] = 250
 
 # (bool,uint64,byte[]), ABI tuple are encoded a head(...) || tail(...)
 ARC89_GET_METADATA_RETURN_FIXED_SIZE: Final[int] = (

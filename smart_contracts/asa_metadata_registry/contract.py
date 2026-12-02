@@ -346,18 +346,24 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
             Global.group_size - Txn.group_index - 1
         ) * const.GROUP_TAIL_OP_BUDGET_PER_TXN
 
-    def _compute_metadata_hash(self, asa: Asset) -> Bytes:
+    def _ensure_entry_budget(self) -> None:
+        # A call following another one in the Group starts from what that one left
+        ensure_budget(required_budget=const.ENTRY_OP_BUDGET + self._tail_budget())
+
+    def _compute_metadata_hash(self, asa: Asset, end_budget: UInt64) -> Bytes:
         # am = SHA-512/256("arc0089/am" || hh || ph[0] || ph[1] || ... || ph[total_pages - 1]) or
         # am = SHA-512/256("arc0089/am" || hh), if no pages
         domain = Bytes(const.HASH_DOMAIN_METADATA)
-        tail_budget = self._tail_budget()
-        hh = self._compute_header_hash(asa, tail_budget)
+        extra_budget = end_budget + self._tail_budget()
+        hh = self._compute_header_hash(
+            asa, extra_budget + const.EMPTY_METADATA_END_OP_BUDGET
+        )
         total_pages = self._get_total_pages(asa)
         concatenated_ph = Bytes()
         if total_pages > 0:
             for page_index in urange(0, total_pages):
                 page_content = self._get_metadata_page(asa, page_index)
-                ph = self._compute_page_hash(page_index, page_content, tail_budget)
+                ph = self._compute_page_hash(page_index, page_content, extra_budget)
                 concatenated_ph += ph
         return op.sha512_256(domain + hh + concatenated_ph)
 
@@ -407,7 +413,9 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
     def _update_header_excluding_flags_and_emit(self, asa: Asset) -> None:
         # ⚠️ The subroutine assumes that Metadata Flags have already been set
         self._identify_metadata(asa)
-        metadata_hash = self._compute_metadata_hash(asa)
+        metadata_hash = self._compute_metadata_hash(
+            asa, UInt64(const.UPDATE_END_OP_BUDGET)
+        )
         self._set_metadata_hash(asa, metadata_hash)
         self._set_revision(asa, self._next_revision())
         self._emit_updated_event(asa, metadata_hash)
@@ -450,6 +458,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
         Returns:
             MBR Delta: tuple of (sign enum, amount in microALGO)
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         self._check_base_preconditions(asset_id, metadata_size.as_uint64())
         logged_assert(not self._metadata_exists(asset_id), err.ASSET_METADATA_EXIST)
@@ -487,8 +497,14 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
         if has_am:
             logged_assert(self._is_immutable(asset_id), err.REQUIRES_IMMUTABLE)
             metadata_hash = asa_metadata_hash
+            # No hash guard on this path
+            ensure_budget(
+                required_budget=const.AM_CREATE_END_OP_BUDGET + self._tail_budget()
+            )
         else:
-            metadata_hash = self._compute_metadata_hash(asset_id)
+            metadata_hash = self._compute_metadata_hash(
+                asset_id, UInt64(const.CREATE_END_OP_BUDGET)
+            )
         self._set_metadata_hash(asset_id, metadata_hash)
         self._set_revision(asset_id, self._next_revision())
         self._set_deprecated_by(asset_id, UInt64(0))
@@ -519,7 +535,10 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
                 logged_assert(self._is_arc3_metadata(asset_id), err.REQUIRES_ARC3)
             if has_am and not self._is_arc3_metadata(asset_id):
                 logged_assert(
-                    asa_metadata_hash == self._compute_metadata_hash(asset_id),
+                    asa_metadata_hash
+                    == self._compute_metadata_hash(
+                        asset_id, UInt64(const.CREATE_END_OP_BUDGET)
+                    ),
                     err.ASA_METADATA_HASH_MISMATCH,
                 )
 
@@ -556,6 +575,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
         Returns:
             MBR Delta: tuple of (sign enum, amount in microALGO)
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         self._check_update_preconditions(asset_id, metadata_size.as_uint64())
         logged_assert(
@@ -611,6 +632,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
         Returns:
             MBR Delta: tuple of (sign enum, amount in microALGO)
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         self._check_update_preconditions(asset_id, metadata_size.as_uint64())
         logged_assert(
@@ -662,6 +685,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
             offset: The 0-based byte offset within the Metadata (body) bytes
             payload: The slice payload
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         self._check_update_preconditions(asset_id, self._get_metadata_size(asset_id))
         logged_assert(
@@ -696,6 +721,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
             asset_id: The Asset ID to migrate the Asset Metadata for
             new_registry_id: The Application ID of the new ASA Metadata Registry version
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         self._check_migrate_preconditions(asset_id)
         logged_assert(
@@ -732,6 +759,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
         Returns:
             MBR Delta: tuple of (sign enum, amount in microALGO)
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         logged_assert(self._metadata_exists(asset_id), err.ASSET_METADATA_NOT_EXIST)
         asa_exists = self._asa_exists(asset_id)
@@ -802,6 +831,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
             flag: The reversible flag index to set
             value: The flag value to set
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         self._check_set_flag_preconditions(asset_id)
         logged_assert(
@@ -838,6 +869,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
             asset_id: The Asset ID to set the Metadata Flag for
             flag: The irreversible flag index to set. WARNING: must be in 2 ... 6
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         self._check_set_flag_preconditions(asset_id)
         logged_assert(
@@ -873,6 +906,8 @@ class AsaMetadataRegistry(Arc89Interface, AsaValidation, avm_version=13):
         Args:
             asset_id: The Asset ID to set immutable Asset Metadata for
         """
+        self._ensure_entry_budget()
+
         # Preconditions
         self._check_set_flag_preconditions(asset_id)
 

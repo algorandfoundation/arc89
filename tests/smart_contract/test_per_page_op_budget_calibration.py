@@ -91,3 +91,33 @@ def test_per_page_count(
 
     # Set immutable
     set_immutable(asa_metadata_registry_client, asset_manager, metadata)
+
+
+@pytest.mark.parametrize("page_count", [0, 1, 10, 11, 15, 16, 20, const.MAX_PAGES])
+def test_grouped_calls_without_trailing_call(
+    algorand_client: AlgorandClient,
+    arc_89_asa: int,
+    asset_manager: SigningAccount,
+    asa_metadata_registry_client: AsaMetadataRegistryClient,
+    page_count: int,
+) -> None:
+    metadata = create_metadata_with_page_count(arc_89_asa, page_count, b"x")
+    create_metadata(
+        asset_manager=asset_manager,
+        asa_metadata_registry_client=asa_metadata_registry_client,
+        asset_id=metadata.asset_id,
+        metadata=metadata,
+    )
+    min_fee = algorand_client.get_suggested_params().min_fee
+
+    # The last call has no call after it to borrow opcode budget from
+    composer = asa_metadata_registry_client.new_group()
+    for flag, fee in ((3, 2 * const.MAX_PAGES * min_fee), (4, 0)):
+        composer.arc89_set_reversible_flag(
+            args=(metadata.asset_id, flag, True),
+            params=CommonAppCallParams(
+                sender=asset_manager.address,
+                static_fee=AlgoAmount(micro_algo=fee),
+            ),
+        )
+    composer.simulate(allow_unnamed_resources=True, skip_signatures=True)
