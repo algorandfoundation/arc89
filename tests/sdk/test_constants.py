@@ -53,3 +53,12 @@ def test_constants() -> None:
     assert const.ARC3_PROPERTIES_KEY_ARC20 in const.ARC3_PROPERTIES_KEYS
     assert const.ARC3_PROPERTIES_KEY_ARC62 in const.ARC3_PROPERTIES_KEYS
     assert set(const.ARC3_PROPERTIES_KEYS) == set(get_args(Arc3PropertiesKey))
+
+
+def test_constants_in_sync_with_contract() -> None:
+    def values(module: object) -> dict[str, object]:
+        return {k: v for k, v in vars(module).items() if k.isupper()}
+
+    sdk, contract = values(const), values(contract_const)
+    assert set(sdk) - set(contract) == {"MAX_GROUP_SIZE", "ARC3_PROPERTIES_KEYS"}
+    assert {k: sdk[k] for k in contract} == contract
