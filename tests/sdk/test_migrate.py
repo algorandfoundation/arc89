@@ -1106,6 +1106,28 @@ class TestMigrationIntegration:
 
 
 class TestMigrateAmVerification:
+    def test_mismatching_am_raises_for_an_arc3_named_asa_without_the_flag(
+        self,
+        registry_with_write: AsaMetadataRegistry,
+        asset_manager: SigningAccount,
+        make_legacy_arc3_asa: Callable[..., int],
+        minimal_metadata: dict[str, object],
+    ) -> None:
+        """The reader takes the ASA as ARC-3 by its name: no immutable, unreadable record."""
+        asset_id = make_legacy_arc3_asa(with_metadata_hash=True)
+        with pytest.raises(MetadataHashMismatchError):
+            migrate_legacy_metadata_to_registry(
+                registry=registry_with_write,
+                asset_manager=asset_manager,
+                asset_id=asset_id,
+                metadata=minimal_metadata,
+                arc3_compliant=False,
+            )
+        existence = registry_with_write.read.arc89_check_metadata_exists(
+            asset_id=asset_id
+        )
+        assert not existence.metadata_exists
+
     def test_mismatching_am_raises(
         self,
         registry_with_write: AsaMetadataRegistry,

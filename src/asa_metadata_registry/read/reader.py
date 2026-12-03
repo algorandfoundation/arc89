@@ -67,6 +67,8 @@ class AsaMetadataRegistryRead:
     netauth: str | None = None
     # Newer trusted ASA Metadata Registry versions, oldest first, after the trusted one
     trusted_versions: tuple[int, ...] = ()
+    # Genesis hash (base64) of the connected network, when there is no `algod`
+    genesis_hash: Callable[[], str | None] | None = None
 
     _params_cache: RegistryParameters | None = None
 
@@ -128,7 +130,9 @@ class AsaMetadataRegistryRead:
     # ------------------------------------------------------------------
 
     def _genesis_hash(self) -> str | None:
-        return self.algod.get_genesis_hash_b64() if self.algod is not None else None
+        if self.algod is not None:
+            return self.algod.get_genesis_hash_b64()
+        return self.genesis_hash() if self.genesis_hash is not None else None
 
     def _trusted_app_id(self, app_id: int | None) -> int | None:
         """Explicit app id, else the configured one, else the deployment for the network."""

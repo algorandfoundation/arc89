@@ -18,15 +18,18 @@ from unittest.mock import Mock
 import pytest
 from algokit_utils import (
     AlgoAmount,
+    AlgorandClient,
     AssetCreateParams,
     AssetDestroyParams,
     CommonAppCallParams,
     LogicError,
+    PaymentParams,
     SendParams,
     SigningAccount,
 )
 from algosdk.error import AlgodHTTPError
 from algosdk.logic import get_application_address
+from algosdk.transaction import PaymentTxn
 
 from asa_metadata_registry import (
     AsaMetadataRegistryRead,
@@ -37,6 +40,7 @@ from asa_metadata_registry import (
     InvalidFlagIndexError,
     IrreversibleFlags,
     MbrDelta,
+    MetadataArc3Error,
     MetadataEncodingError,
     MetadataFlags,
     MissingAppClientError,
@@ -1243,6 +1247,57 @@ class TestEdgeCases:
         )
         assert isinstance(mbr_delta, MbrDelta)
 
+    @pytest.mark.parametrize("current, size", [(None, 10), (10, 3000)])
+    def test_fee_probe_fits_a_low_balance(
+        self,
+        algorand_client: AlgorandClient,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+        current: int | None,
+        size: int,
+    ) -> None:
+        """Simulate checks the balances: the sender affords the write, not the probe fee."""
+        poor = algorand_client.account.random()
+        algorand_client.account.ensure_funded_from_environment(
+            account_to_fund=poor.address,
+            min_spending_balance=AlgoAmount.from_algo(10),
+        )
+        asset_id = algorand_client.send.asset_create(
+            params=AssetCreateParams(sender=poor.address, manager=poor.address, total=1)
+        ).asset_id
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+
+        def body(n: int) -> AssetMetadata:
+            return AssetMetadata.from_json(
+                asset_id=asset_id, json_obj={"description": "x" * n}
+            )
+
+        if current is not None:
+            writer.create_metadata(asset_manager=poor, metadata=body(current))
+        build, send = (
+            (writer.build_create_metadata_group, writer.create_metadata)
+            if current is None
+            else (writer.build_replace_metadata_group, writer.replace_metadata)
+        )
+        group = build(
+            asset_manager=poor, metadata=body(size), options=WriteOptions(fee_pool=0)
+        )
+        txns = [t.txn for t in group.composer().build().atc.clone().txn_list]
+        paid = sum(t.amt for t in txns if isinstance(t, PaymentTxn))
+        fees = 40_000  # less than the probe carries
+        info = algorand_client.account.get_information(poor.address)
+        spare = info.amount.micro_algo - info.min_balance.micro_algo
+        algorand_client.send.payment(
+            PaymentParams(
+                sender=poor.address,
+                receiver=asset_manager.address,
+                amount=AlgoAmount.from_micro_algo(spare - paid - fees - 1000),
+            )
+        )
+
+        mbr_delta = send(asset_manager=poor, metadata=body(size))
+        assert mbr_delta.amount == paid
+
     def test_build_with_fee_pool_skips_the_probe(
         self,
         asa_metadata_registry_client: AsaMetadataRegistryClient,
@@ -1880,6 +1935,48 @@ class TestReplaceMetadataSlice:
             writer.replace_metadata_slice(
                 asset_manager=asset_manager, asset_id=arc_89_asa, offset=0, payload=b"{"
             )
+
+    def test_arc20_smart_asa_decimals_are_not_compared_with_the_asa(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+    ) -> None:
+        """An ARC-20 Smart ASA has its own decimals: the ASA has decimals=0."""
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        asset_id = _create_arc3_asa(
+            asa_metadata_registry_client,
+            asset_manager,
+            default_frozen=True,
+            clawback=asset_manager.address,
+        )
+
+        def smart_asa(decimals: object, *, arc20: bool = False) -> AssetMetadata:
+            return AssetMetadata.from_json(
+                asset_id=asset_id,
+                json_obj={
+                    "decimals": decimals,
+                    "properties": {"arc-20": {"application-id": 12345}},
+                },
+                flags=MetadataFlags(
+                    reversible=ReversibleFlags(arc20=arc20),
+                    irreversible=IrreversibleFlags(),
+                ),
+            )
+
+        with pytest.raises(MetadataArc3Error):
+            writer.create_metadata(asset_manager=asset_manager, metadata=smart_asa(6))
+        # The decimals are still an integer
+        with pytest.raises(MetadataArc3Error, match="integer"):
+            writer.create_metadata(
+                asset_manager=asset_manager, metadata=smart_asa("6", arc20=True)
+            )
+        writer.create_metadata(
+            asset_manager=asset_manager, metadata=smart_asa(6, arc20=True)
+        )
+        # On replace, the flag of the record counts
+        writer.replace_metadata(asset_manager=asset_manager, metadata=smart_asa(2))
+        with pytest.raises(MetadataArc3Error, match="non-negative"):
+            writer.replace_metadata(asset_manager=asset_manager, metadata=smart_asa(-1))
 
     def test_replace_and_slice_keep_the_flag_properties(
         self,

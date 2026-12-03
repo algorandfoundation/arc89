@@ -18,6 +18,7 @@ from .errors import (
 from .hashing import compute_arc3_metadata_hash
 from .models import AssetMetadata, MetadataFlags
 from .registry import AsaMetadataRegistry
+from .validation import is_arc3_asa
 from .write.writer import _asa_bytes
 
 # ---------------------------------------------------------------------------
@@ -201,7 +202,11 @@ def migrate_legacy_metadata_to_registry(
             ),
         )
 
-    if has_on_chain_am and verify_am and asset_md.is_arc3_compliant:
+    # ARC-3 by the record flag or by the ASA name or URL, as the reader takes it
+    arc3 = asset_md.is_arc3_compliant or is_arc3_asa(
+        name=_asa_bytes(asset_info.asset_name_b64), url=_asa_bytes(asset_info.url_b64)
+    )
+    if has_on_chain_am and verify_am and arc3:
         expected_am = compute_arc3_metadata_hash(asset_md.body.raw_bytes)
         if expected_am != on_chain_am:
             raise MetadataHashMismatchError(
