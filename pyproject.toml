@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "asa-metadata-registry"
 description = "ASA Metadata Registry (ARC-89) reference implementation and SDK"
-version = "2.1.0"
+version = "2.1.1"
 authors = [{ name = "Cosimo Bassi", email = "cosimo.bassi@algorand.foundation" }]
 license = { file = "LICENSE" }
 readme = "README.md"
