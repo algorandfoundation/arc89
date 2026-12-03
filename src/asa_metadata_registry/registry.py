@@ -52,6 +52,7 @@ class AsaMetadataRegistry:
         )
 
         self._base_generated_client = app_client
+        self._app_client_algod_reader: AlgodBoxReader | None = None
         self._generated_client_factory: (
             Callable[[int], AsaMetadataRegistryClient] | None
         ) = None
@@ -108,6 +109,8 @@ class AsaMetadataRegistry:
             avm_factory=self._avm_reader_factory,
             netauth=config.netauth,
             trusted_versions=config.trusted_versions,
+            # Without `algod`, the reader knows the network from the app client
+            genesis_hash=self._genesis_hash,
         )
 
     def _genesis_hash(self) -> str | None:
@@ -117,7 +120,9 @@ class AsaMetadataRegistry:
         algorand = getattr(self._base_generated_client, "algorand", None)
         if algorand is None:
             return None
-        return AlgodBoxReader(algorand.client.algod).get_genesis_hash_b64()
+        if self._app_client_algod_reader is None:
+            self._app_client_algod_reader = AlgodBoxReader(algorand.client.algod)
+        return self._app_client_algod_reader.get_genesis_hash_b64()
 
     @property
     def write(self) -> AsaMetadataRegistryWrite:

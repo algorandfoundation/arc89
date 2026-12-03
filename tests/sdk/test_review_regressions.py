@@ -54,6 +54,22 @@ class TestNetwork:
         uri = registry.arc90_uri(asset_id=12345).to_uri()
         assert uri == "algorand://net:testnet/app/778764613?box=AAAAAAAAMDk"
 
+    def test_app_client_only_knows_its_network(self) -> None:
+        """Without algod, the reader takes the network from the app client, as the facade."""
+        app_client = Mock(app_id=778764613)
+        app_client.algorand.client.algod = _algod(const.TESTNET_GH_B64)
+        registry = AsaMetadataRegistry(
+            config=RegistryConfig(app_id=778764613), app_client=app_client
+        )
+        uri = registry.arc90_uri(asset_id=12345)
+        assert uri.netauth == "net:testnet"
+        assert registry.read.resolve_arc90_uri(asset_id=12345) == uri
+        # A URI of another network is not trusted, even naming the same registry
+        with pytest.raises(RegistryResolutionError, match="connected network"):
+            registry.read.resolve_arc90_uri(
+                metadata_uri="algorand://net:betanet/app/778764613?box=AAAAAAAAMDk"
+            )
+
     def test_equivalent_gh_netauth_is_accepted(self) -> None:
         reader = AsaMetadataRegistryRead(
             app_id=778764613,
