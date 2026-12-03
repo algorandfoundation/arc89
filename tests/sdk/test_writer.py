@@ -37,6 +37,7 @@ from asa_metadata_registry import (
     InvalidFlagIndexError,
     IrreversibleFlags,
     MbrDelta,
+    MetadataArc3Error,
     MetadataEncodingError,
     MetadataFlags,
     MissingAppClientError,
@@ -1880,6 +1881,41 @@ class TestReplaceMetadataSlice:
             writer.replace_metadata_slice(
                 asset_manager=asset_manager, asset_id=arc_89_asa, offset=0, payload=b"{"
             )
+
+    def test_arc20_smart_asa_decimals_are_not_compared_with_the_asa(
+        self,
+        asa_metadata_registry_client: AsaMetadataRegistryClient,
+        asset_manager: SigningAccount,
+    ) -> None:
+        """An ARC-20 Smart ASA has its own decimals: the ASA has decimals=0."""
+        writer = AsaMetadataRegistryWrite(client=asa_metadata_registry_client)
+        asset_id = _create_arc3_asa(
+            asa_metadata_registry_client,
+            asset_manager,
+            default_frozen=True,
+            clawback=asset_manager.address,
+        )
+
+        def smart_asa(decimals: int, *, arc20: bool = False) -> AssetMetadata:
+            return AssetMetadata.from_json(
+                asset_id=asset_id,
+                json_obj={
+                    "decimals": decimals,
+                    "properties": {"arc-20": {"application-id": 12345}},
+                },
+                flags=MetadataFlags(
+                    reversible=ReversibleFlags(arc20=arc20),
+                    irreversible=IrreversibleFlags(),
+                ),
+            )
+
+        with pytest.raises(MetadataArc3Error):
+            writer.create_metadata(asset_manager=asset_manager, metadata=smart_asa(6))
+        writer.create_metadata(
+            asset_manager=asset_manager, metadata=smart_asa(6, arc20=True)
+        )
+        # On replace, the flag of the record counts
+        writer.replace_metadata(asset_manager=asset_manager, metadata=smart_asa(2))
 
     def test_replace_and_slice_keep_the_flag_properties(
         self,
