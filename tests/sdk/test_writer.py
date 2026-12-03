@@ -1950,7 +1950,7 @@ class TestReplaceMetadataSlice:
             clawback=asset_manager.address,
         )
 
-        def smart_asa(decimals: int, *, arc20: bool = False) -> AssetMetadata:
+        def smart_asa(decimals: object, *, arc20: bool = False) -> AssetMetadata:
             return AssetMetadata.from_json(
                 asset_id=asset_id,
                 json_obj={
@@ -1965,11 +1965,18 @@ class TestReplaceMetadataSlice:
 
         with pytest.raises(MetadataArc3Error):
             writer.create_metadata(asset_manager=asset_manager, metadata=smart_asa(6))
+        # The decimals are still an integer
+        with pytest.raises(MetadataArc3Error, match="integer"):
+            writer.create_metadata(
+                asset_manager=asset_manager, metadata=smart_asa("6", arc20=True)
+            )
         writer.create_metadata(
             asset_manager=asset_manager, metadata=smart_asa(6, arc20=True)
         )
         # On replace, the flag of the record counts
         writer.replace_metadata(asset_manager=asset_manager, metadata=smart_asa(2))
+        with pytest.raises(MetadataArc3Error, match="non-negative"):
+            writer.replace_metadata(asset_manager=asset_manager, metadata=smart_asa(-1))
 
     def test_replace_and_slice_keep_the_flag_properties(
         self,

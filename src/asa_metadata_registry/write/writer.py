@@ -667,7 +667,9 @@ class AsaMetadataRegistryWrite:
         if validate_arc3:
             body_json = metadata.body.json
             # An ARC-20 Smart ASA has its own decimals, which may differ from the ASA ones
-            if "decimals" in body_json and not metadata.is_arc20_smart_asa:
+            if metadata.is_arc20_smart_asa:
+                validate_arc3_values(body_json, asa_decimals=None)
+            elif "decimals" in body_json:
                 asa_params = _get_asa_params(self.client, metadata.asset_id)
                 asa_decimals = asa_params.decimals
                 validate_arc3_values(body_json, asa_decimals=asa_decimals)
@@ -704,7 +706,9 @@ class AsaMetadataRegistryWrite:
             box = _parse_metadata_box(self.client, metadata.asset_id)
             # An ARC-20 Smart ASA has its own decimals, which may differ from the ASA ones
             arc20 = box is not None and box.header.flags.reversible.arc20
-            if "decimals" in body_json and not arc20:
+            if arc20:
+                validate_arc3_values(body_json, asa_decimals=None)
+            elif "decimals" in body_json:
                 asa_params = _get_asa_params(self.client, metadata.asset_id)
                 asa_decimals = asa_params.decimals
                 validate_arc3_values(body_json, asa_decimals=asa_decimals)

@@ -190,9 +190,13 @@ def validate_arc3_schema(obj: Mapping[str, object]) -> None:
         # Other fields are allowed (for extensibility) but we don't validate them
 
 
-def validate_arc3_values(obj: Mapping[str, object], *, asa_decimals: int) -> None:
+def validate_arc3_values(
+    obj: Mapping[str, object], *, asa_decimals: int | None
+) -> None:
     """
     Validate that ARC-3 metadata JSON object has valid values for ARC-3 fields.
+
+    `asa_decimals=None` skips the comparison with the ASA decimals.
     """
     if "decimals" not in obj:
         return  # ARC-3 allows omission; only enforce when present
@@ -203,7 +207,12 @@ def validate_arc3_values(obj: Mapping[str, object], *, asa_decimals: int) -> Non
             f"ARC-3 field 'decimals' must be an integer, got {type(dec).__name__}"
         )
 
-    if dec != asa_decimals:
+    if dec < 0:
+        raise MetadataArc3Error(
+            f"ARC-3 field 'decimals' must be non-negative, got {dec}"
+        )
+
+    if asa_decimals is not None and dec != asa_decimals:
         raise MetadataArc3Error(
             f"ARC-3 field 'decimals' must match ASA decimals ({asa_decimals}), got {dec}"
         )
