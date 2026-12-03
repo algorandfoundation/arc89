@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from algokit_utils import (
     AlgoAmount,
@@ -13,6 +14,7 @@ from algokit_utils import (
     SigningAccount,
 )
 from algosdk.atomic_transaction_composer import TransactionSigner
+from algosdk.transaction import ApplicationCallTxn, PaymentTxn
 
 from .. import constants as const
 from .. import flags
@@ -263,6 +265,16 @@ class AsaMetadataRegistryWrite:
             return 0
         return _box_io_extra_resources(self._params().header_size + box.body.size)
 
+    def _affordable_fee(self, group: AsaMetadataRegistryComposer) -> int:
+        """MicroAlgos the fee payer of `group` can spend on fees, after its payments in the group."""
+        txns = [t.txn for t in group.composer().build().atc.clone().txn_list]
+        payer = next(t.sender for t in txns if isinstance(t, ApplicationCallTxn))
+        account = self.client.algorand.account.get_information(payer)
+        paid = sum(
+            t.amt for t in txns if isinstance(t, PaymentTxn) and t.sender == payer
+        )
+        return int(account.amount.micro_algo - account.min_balance.micro_algo - paid)
+
     def _sized(
         self,
         build: Callable[[int], AsaMetadataRegistryComposer],
@@ -272,10 +284,27 @@ class AsaMetadataRegistryWrite:
         if options.fee_pool is not None:
             return build(options.fee_pool)
         min_fee = self.client.algorand.get_suggested_params().min_fee
-        probe = build(_FEE_PROBE_TXNS * min_fee)
-        response = probe.simulate(
-            allow_unnamed_resources=True, skip_signatures=True
-        ).simulate_response
+        probe_fee = _FEE_PROBE_TXNS * min_fee
+
+        def simulate(fee_pool: int) -> Any:
+            return (
+                build(fee_pool)
+                .simulate(allow_unnamed_resources=True, skip_signatures=True)
+                .simulate_response
+            )
+
+        try:
+            response = simulate(probe_fee)
+        except Exception as ex:
+            # Simulate checks the balances: a sender that cannot spend the probe fee gets
+            # what it can spend
+            affordable = self._affordable_fee(build(0))
+            if not 0 < affordable < probe_fee:
+                raise
+            try:
+                response = simulate(affordable)
+            except Exception:
+                raise ex from None
         usage = (response or {}).get("txn-groups", [{}])[0].get("group-usage")
         if usage is None:
             raise AsaMetadataRegistryError("simulate did not report the group usage")
