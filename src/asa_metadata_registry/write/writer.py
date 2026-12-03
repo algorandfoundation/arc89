@@ -667,10 +667,13 @@ class AsaMetadataRegistryWrite:
         if validate_arc3:
             body_json = metadata.body.json
             # An ARC-20 Smart ASA has its own decimals, which may differ from the ASA ones
-            if "decimals" in body_json and not metadata.is_arc20_smart_asa:
-                asa_params = _get_asa_params(self.client, metadata.asset_id)
-                asa_decimals = asa_params.decimals
-                validate_arc3_values(body_json, asa_decimals=asa_decimals)
+            if "decimals" in body_json:
+                if metadata.is_arc20_smart_asa:
+                    validate_arc3_schema({"decimals": body_json["decimals"]})
+                else:
+                    asa_params = _get_asa_params(self.client, metadata.asset_id)
+                    asa_decimals = asa_params.decimals
+                    validate_arc3_values(body_json, asa_decimals=asa_decimals)
         if verify_am:
             asa_params = asa_params or _get_asa_params(self.client, metadata.asset_id)
             _verify_asa_am(asa_params, metadata)
